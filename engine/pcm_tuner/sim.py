@@ -9,7 +9,7 @@ J1850 controller and the chip-select registers.
 What it can't show: electrical noise, real timing, and the factory OS beyond what is modelled. The two adapters behave
 as their manuals say, not as a real one was seen to.
 
-    with sim.plugged_in(dump_bytes) as ecu: ...                     # needs pyusb, pyserial, numpy and unicorn
+    with sim.plugged_in(dump_bytes) as ecu: ...                     # needs pyusb, pyserial and unicorn
     with sim.plugged_in(dump_bytes, adapter="obdlink") as ecu: ...
 
 To try the app without a car: `npm run dev:sim`, which runs ../simulated-ecu.sh.

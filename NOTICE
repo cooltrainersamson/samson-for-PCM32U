@@ -33,8 +33,14 @@ Third-party software
 Samson uses the following, each under its own license:
 
   Electron, React, electron-updater, node-serialport     MIT
-  NumPy, PyUSB, pySerial                                 BSD-3-Clause
+  Chromium, which is part of Electron                    BSD-3-Clause and others
+  PyUSB, pySerial                                        BSD-3-Clause
   Python                                                 PSF-2.0
   libusb                                                 LGPL-2.1-or-later
   PyInstaller (its start-up code in the packed engine)   GPL-2.0-or-later, with
                                                          an exception for this use
+
+An installed Samson has all of them but node-serialport. Their license texts are in
+its folder "licenses", and those of Electron and Chromium next to the app on Windows
+and Linux. libusb is an unchanged copy, in a file of its own that you can replace. Its
+source is at https://github.com/libusb/libusb.

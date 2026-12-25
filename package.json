@@ -1,6 +1,6 @@
 {
   "name": "samson-for-pcm32u",
-  "version": "0.1.0-alpha.5",
+  "version": "0.1.0-alpha.6",
   "description": "Open-source tuning tool for the Delphi PCM32U ECU in Isuzu and GM vehicles",
   "license": "MIT",
   "author": "cooltrainersamson",
@@ -23,12 +23,12 @@
     "dev:sim": "PCM_TUNER_ENGINE=\"$PWD/engine/simulated-ecu.sh\" npm run dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
-    "build:engine": "engine/build.sh",
+    "build:engine": "node scripts/build-engine.mjs",
     "pack": "npm run build:engine -- --own-use && electron-vite build && electron-builder --dir",
-    "dist:mac": "npm run build:engine && electron-vite build && electron-builder --mac",
-    "dist:win": "npm run build:engine && electron-vite build && electron-builder --win",
-    "dist:linux": "npm run build:engine && electron-vite build && electron-builder --linux",
-    "dist:all": "npm run build:engine && electron-vite build && electron-builder -mwl"
+    "dist:mac": "npm run build:engine && electron-vite build && electron-builder --mac --publish never",
+    "dist:win": "npm run build:engine && electron-vite build && electron-builder --win --publish never",
+    "dist:linux": "npm run build:engine && electron-vite build && electron-builder --linux --publish never",
+    "try:installer": "node scripts/try-installer.mjs"
   },
   "build": {
     "appId": "com.cooltrainersamson.samson-pcm32u",
@@ -44,22 +44,40 @@
     "extraResources": [
       {
         "from": "engine/dist/pcm-tuner-engine",
-        "to": "engine/pcm-tuner-engine"
+        "to": "engine"
+      },
+      {
+        "from": "engine/licenses",
+        "to": "licenses"
+      },
+      {
+        "from": "LICENSE",
+        "to": "licenses/Samson.txt"
+      },
+      {
+        "from": "NOTICE",
+        "to": "licenses/NOTICE.txt"
+      },
+      {
+        "from": "node_modules/react/LICENSE",
+        "to": "licenses/React.txt"
       }
-    ],
-    "asarUnpack": [
-      "**/node_modules/@serialport/**",
-      "**/node_modules/serialport/**"
     ],
     "mac": {
       "category": "public.app-category.developer-tools",
       "target": [
+        "dmg"
+      ],
+      "identity": "-",
+      "hardenedRuntime": false,
+      "extraResources": [
         {
-          "target": "dmg",
-          "arch": [
-            "x64",
-            "arm64"
-          ]
+          "from": "node_modules/electron/dist/LICENSE",
+          "to": "licenses/Electron.txt"
+        },
+        {
+          "from": "node_modules/electron/dist/LICENSES.chromium.html",
+          "to": "licenses/Chromium.html"
         }
       ]
     },
@@ -109,11 +127,11 @@
     "electron-vite": "^5.0.0",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
+    "serialport": "^13.0.0",
     "typescript": "^5.6.0",
     "vitest": "^2.1.0"
   },
   "dependencies": {
-    "electron-updater": "^6.8.3",
-    "serialport": "^13.0.0"
+    "electron-updater": "^6.8.3"
   }
 }

@@ -1,14 +1,24 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-alpha.6 — 2026-12-25
 
-Samson is now a tuning tool. The read-only ELM327 diagnostic is replaced by a
-Python engine that works over the TOPDON X3.
+Samson is now a tuning tool, and you can install it on Windows, Mac and Linux without building anything.
+[How to open it the first time](https://github.com/cooltrainersamson/samson-for-PCM32U#download)
 
-- **Read:** identify the ECU, read all of it or back up its calibration.
+It can identify the ECU, read its calibration over any cable, tune it, switch trouble codes, and build files for a
+bench programmer or another cable tool. **Writing to an ECU and reading a whole one are in it too, but switched
+off**, because no real ECU has run Samson's flash program yet.
+[How to switch it on](https://github.com/cooltrainersamson/samson-for-PCM32U/tree/main/engine/flash-program#samsons-own),
+for those with a spare ECU to try it on.
+
+This replaces the read-only ELM327 diagnostic of the earlier versions. On Windows and Linux, alpha.4 and
+alpha.5 update themselves to it.
+
+- **Installers** with everything in them, for Windows, Linux, and Macs with an Apple chip or an Intel processor.
+- **Read:** identify the ECU and read its calibration, or all of it with the flash program.
 - **Other cables:** an OBDLink or an ELM327 adapter can identify the ECU and read its calibration, which
-  is enough to tune it. An OBDLink can also read a whole ECU if Samson has its own flash program, which is
-  still on trial. Samson never flashes over them: that needs the high bus speed. So far this has only been
+  is enough to tune it. An OBDLink can also read a whole ECU with Samson's own flash program. Samson never
+  flashes over them: that needs the high bus speed. So far this has only been
   tested with simulated adapters.
 - **Without a flash program** Samson asks the ECU's own software, over any cable: who it is, and for its
   calibration, four bytes at a time. That takes 15 to 45 minutes, and goes on where it was if it is cut off.
@@ -20,13 +30,11 @@ Python engine that works over the TOPDON X3.
 - **Codes:** switch off transmission codes after a manual swap, and cruise and
   traction control codes. The codes of the emission controls too, if you confirm that you know the
   rules that apply to your car and answer for it.
-- **Flash:** write a tune in two steps, put an earlier calibration back, and finish a
-  write that was cut off.
-- The engine is now in this repository, in `engine/`, so Samson can be built from source.
-  The program that runs inside the ECU is not: it is based on PCM Hammer's, whose license
-  doesn't allow passing it on. A copy without it can't write to an ECU or read a whole one, and says so.
-- Samson has a flash program of its own now, which may be passed on. No real ECU has run it
-  yet, so it is used only on request: see `engine/flash-program/`.
+- **Flash**, over a TOPDON X3 and with the flash program: write a tune in two steps, put an earlier calibration
+  back, and finish a write that was cut off.
+- **The flash program** is what runs inside the ECU to read all of it or to write. The one that has written a car is
+  based on PCM Hammer's, whose license doesn't allow passing it on. So Samson has its own now.
+- The engine that does the work is in this repository too, in `engine/`.
 - An ECU that refuses its key is no longer taken for unlocked, and one that is locked for the moment is
   recognized. Both answers were misread before.
 - P1271 to P1299 were named after transmission solenoids and fueling. They are the

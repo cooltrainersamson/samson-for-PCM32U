@@ -4,22 +4,17 @@ Open-source tuning tool for the Delphi 68332-based PCM32U ECU in Isuzu and GM
 vehicles (2002–2004 Rodeo/Trooper/Axiom and siblings). It reads the ECU through
 the OBD-II port, edits its fuel and spark tables, and writes the result back.
 
-> **Not released yet.** The builds on the
-> [Releases page](https://github.com/cooltrainersamson/samson-for-PCM32U/releases),
-> up to v0.1.0-alpha.5, are the earlier read-only ELM327 diagnostic. What is
-> described here has to be [built from source](#building-from-source).
+> **An early version, with [installers for Windows, Mac and Linux](#download).** With them you can
+> identify the ECU, read its calibration [over any cable](#supported-hardware), tune it, switch
+> trouble codes, and build files for a bench programmer or another cable tool.
 >
-> **What you build can read an ECU's calibration, but doesn't write to an ECU by
-> itself yet.** Flashing, and reading a whole ECU, take a small program that runs
-> inside it. The one that has written a car is based on PCM Hammer's, whose license
-> doesn't allow passing it on, so it is not included.
-> [Samson's own](engine/flash-program/README.md) is, but no real ECU has run it yet.
-> Samson only uses it if you ask for it, and the first ECU should be a spare one on
-> the bench. Without it you can identify the ECU, read its calibration
-> [over any cable](#supported-hardware), tune it, switch trouble codes, and build files
-> for a bench programmer or another cable tool.
+> **Writing to an ECU and reading a whole one are switched off for now.** They take a small
+> program that runs inside the ECU. [Samson's own](engine/flash-program/README.md) is included, but
+> no real ECU has run it yet. That page says how to switch it on; the first ECU should be a
+> spare one on the bench. The program that has written a car is based on PCM Hammer's,
+> whose license doesn't allow passing it on.
 >
-> **It has not written to a car yet.** Its way of writing was used on one car from
+> **The app has not written to a car yet.** Its way of writing was used on one car from
 > the command line, and the app has been tested against a simulated ECU that runs
 > the real flash program. Until it has done the same on a car, have a bench
 > programmer within reach.
@@ -40,28 +35,60 @@ platform — the Delphi PCM32U — by providing an open, auditable, cross-platfo
 diagnostic tool that owners can run on their own hardware, against their own
 vehicles, to understand their own property.
 
-Samson started out read-only. It can now also write a calibration to the ECU;
-[Safety](#safety) says how it keeps a write from leaving an ECU dead, and what it
-can't protect you from.
+Samson started out read-only. With its flash program switched on it can now also write
+a calibration to the ECU; [Safety](#safety) says how it keeps a write from leaving an
+ECU dead, and what it can't protect you from.
 
 ## Download
 
-| Platform | File | Notes |
-| --- | --- | --- |
-| **macOS (Apple Silicon)** | `Samson-for-PCM32U-*-arm64.dmg` | M1/M2/M3/M4. Right-click → Open on first launch. |
-| **macOS (Intel)** | `Samson-for-PCM32U-*.dmg` | (the one *without* `arm64`). Right-click → Open on first launch. |
-| **Windows** | `Samson-for-PCM32U-Setup-*.exe` | Click "More info" → "Run anyway" on SmartScreen. |
-| **Linux** | `Samson-for-PCM32U-*.AppImage` | `chmod +x` then run. If the serial port can't be opened: `sudo usermod -a -G dialout $USER`, then log out and back in. |
+Get the file for your computer from the
+[newest release](https://github.com/cooltrainersamson/samson-for-PCM32U/releases/latest).
+Everything Samson needs is in it.
 
-Binaries are **unsigned** in this alpha. Your OS will warn you the first time
-you open the app — this is expected and safe to bypass.
+| Your computer | File |
+| --- | --- |
+| **Windows** 10 or later | `Samson-…-Windows-x64.exe` |
+| **Mac with an Apple chip**, macOS 12 or later | `Samson-…-macOS-arm64.dmg` |
+| **Mac with an Intel processor**, macOS 12 or later | `Samson-…-macOS-x64.dmg` |
+| **Linux** as new as Ubuntu 22.04 or Debian 12 | `Samson-…-Linux-x86_64.AppImage` |
+
+Samson has no paid certificate from Microsoft or Apple, so your computer warns you the first time.
+Go on only if the file is from the page above.
+
+* **Windows:** click **More info**, then **Run anyway**. If your adapter gets no COM port in the
+  Device Manager, install the driver of its maker.
+* **Mac:** drag Samson to Applications, open it, and close the warning. Then open System Settings →
+  Privacy & Security, scroll down and click **Open Anyway**.
+* **Linux:** make the file executable and start it. On Ubuntu 24.04 and later it needs `--no-sandbox`,
+  because they don't let apps like this one set up their sandbox:
+
+  ```
+  chmod +x Samson-*.AppImage
+  ./Samson-*.AppImage --no-sandbox
+  ```
+
+  Linux also keeps cables to itself until you allow them. For an OBDLink or ELM327, do this and restart
+  the computer (on Arch Linux the group is `uucp`):
+
+  ```
+  sudo usermod -a -G dialout $USER
+  ```
+
+  For a TOPDON X3, do this and plug it in again:
+
+  ```
+  echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="a8a8", ATTR{idProduct}=="2534", MODE="0666"' | sudo tee /etc/udev/rules.d/70-topdon-x3.rules
+  ```
+
+When it starts, Samson looks for a newer version. On Windows and Linux it downloads that by itself and
+installs it when you quit. On a Mac it only tells you.
 
 ## What it does
 
 1. **Connect** tests the cable and the ECU, and says what Samson can do with
    [that cable](#supported-hardware).
 2. **Read** shows which ECU it is, saves all 1 MB of it (about 6 minutes) or backs
-   up only the 32 KB calibration (under a minute). Without a flash program, or over
+   up only the 32 KB calibration (under a minute). Without the flash program, or over
    other cables, it reads [only the calibration](#only-the-calibration), which takes 15
    to 45 minutes. Reading changes nothing.
 3. **Tune** edits the calibration tables of a saved read.
@@ -69,9 +96,8 @@ you open the app — this is expected and safe to bypass.
 5. **Flash** writes the tune to the ECU, or puts an earlier calibration back.
 6. **Report** has the steps and the wire log of the last run, to save or share.
 
-Flashing and reading a whole ECU need a flash program. [The one that is included](engine/flash-program/README.md)
-is still on trial and has to be asked for. Identifying an ECU and reading its calibration need none: then Samson
-asks the ECU's own software.
+Flashing and reading a whole ECU take a [flash program](engine/flash-program/README.md), which is switched off for now.
+Identifying an ECU and reading its calibration take none: then Samson asks the ECU's own software.
 
 ### Tune
 
@@ -157,6 +183,8 @@ The backup, the calibration that was written and a report are saved next to your
 
 ## Supported hardware
 
+What is in the last two columns takes a [flash program](engine/flash-program/README.md), which is switched off for now.
+
 | Cable | Identify, read the calibration | Read a whole ECU | Flash |
 | --- | --- | --- | --- |
 | **TOPDON RLink X3** | yes | yes | yes |
@@ -179,22 +207,33 @@ The backup, the calibration that was written and a report are saved next to your
 * If Samson doesn't recognize your adapter, it lets you choose the port. Over Bluetooth, pair
   the adapter with the computer first. Adapters that only have Bluetooth LE don't work.
 * Support for the OBDX Pro is planned.
-* **Computer:** a Mac with Apple silicon. The cable drivers have not been tried on
-  Windows, Linux or Intel Macs.
+* **Computer:** every release is installed and started on Windows, Mac and Linux, but without a
+  cable. With a real cable Samson has only been used on a Mac with an Apple chip. Windows may have
+  a driver for the TOPDON X3 that keeps Samson out.
 * **Vehicles:** 2002–2004 Isuzu Rodeo / Rodeo Sport / Trooper / Axiom, Frontera, and
   GM siblings that use the J1850 VPW bus and the Delphi PCM32U ECU. If your vehicle
   uses CAN instead of J1850 VPW, this tool will not work.
 
 ## Quick start
 
-1. Plug the X3 into the vehicle and your computer. Key on, engine **off**.
-2. **Connect:** click **Test cable**.
-3. **Read:** click **Read ECU…**. This read is your way back, so keep a copy somewhere
-   else. Samson won't flash an ECU without a good full read of it.
+1. Plug the cable into the vehicle and your computer, and connect a battery charger. Key on, engine
+   **off**.
+2. **Connect:** click **Test cable**. If Samson doesn't find your adapter, choose its port.
+3. **Read:** click **Read calibration…**. If it is cut off, read it again: as long as Samson is open, it
+   goes on where it was.
 4. Click **Open it in Tune** and make your edits.
-5. **Flash:** connect a battery charger, click **Prepare the flash**, read what it says,
-   then **Write to the ECU**.
-6. Key off for ten seconds, then start the engine.
+5. **Build tuned files** gives you the new calibration as a 32 KB file for another cable flasher.
+
+If you have a bench programmer, read the whole ECU with that, and open this read in **Tune**. Then
+you also get a 1 MB image to write back with it.
+
+With the [flash program](engine/flash-program/README.md) switched on and a TOPDON X3, Samson does all of it:
+
+1. **Read:** click **Read ECU…**. This read is your way back, so keep a copy somewhere
+   else. Samson won't flash an ECU without a good full read of it.
+2. Click **Open it in Tune** and make your edits.
+3. **Flash:** click **Prepare the flash**, read what it says, then **Write to the ECU**.
+4. Key off for ten seconds, then start the engine.
 
 To go back, choose **Put a calibration back…** in Flash and pick the
 `.before.sa3.bin` file.
@@ -223,7 +262,8 @@ What it can't protect you from:
 
 ## Privacy
 
-* No telemetry, no cloud sync, no auto-upload.
+* No telemetry, no cloud sync, no auto-upload. When it starts, Samson goes online for two things: a newer
+  version of itself on GitHub, and its fonts from Google. It works without them too.
 * Reports show only the last digits of the VIN and serial, and leave out file paths and
   the codes that unlock the ECU. Nothing leaves your computer unless you share it.
 
@@ -246,20 +286,23 @@ npm run dev          # launch in dev mode with hot reload
 npm run dev:sim      # the same, with a simulated ECU instead of a car
 npm run build        # production build (out/)
 npm run build:engine # package the engine, and check that it is complete
-npm run dist:mac     # .dmg for macOS, with the engine inside
+npm run pack         # an app for your own use, with the flash program if you have it
+npm run dist:mac     # the installer. dist:win and dist:linux do it on those systems
+npm run try:installer # install it, start it and have it do some work
 ```
 
 Requires Node 22+ and npm 10+. The work with dumps and the ECU is done by the Python
 engine in [`engine/`](engine/README.md). Tuning a dump needs nothing but Python 3.9 or
-later. For the cable it needs libusb and three packages:
+later. For cables it needs two packages, and for the TOPDON X3 libusb as well:
 
 ```
-brew install libusb
 python3 -m pip install -r engine/requirements.txt
+brew install libusb     # or, on any system: python3 -m pip install libusb-package
 ```
 
 The tests, the simulated ECU and packaging need `engine/requirements-dev.txt` instead.
-Set `PCM_TUNER_PYTHON` to use another Python.
+Set `PCM_TUNER_PYTHON` to use another Python. The installers for all systems are made
+on GitHub: [release.yml](.github/workflows/release.yml) says how.
 
 The simulated ECU really runs the flash program, on an emulated processor. With
 `SAMSON_OWN_PROGRAM=1 npm run dev:sim` you can try everything, flashing included. Add
@@ -337,3 +380,4 @@ README constitutes legal advice.
 MIT. See [LICENSE](LICENSE) for the full license text and [NOTICE](NOTICE)
 for attribution and trademark information. Samson's own flash program is part of it.
 The one based on PCM Hammer's has another license and is not included.
+The license texts of everything else in an installed Samson are in its folder `licenses`.

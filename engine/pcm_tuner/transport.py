@@ -1,9 +1,12 @@
 """pcm_tuner.transport — the way to the cables: the TOPDON X3, whose driver is in ../topdon_x3, and the adapters of
-serial_adapter.py. Importing it needs pyusb and numpy; nothing that works offline imports it."""
+serial_adapter.py. Importing it needs pyusb; nothing that works offline imports it."""
 from __future__ import annotations
 
+import ctypes.util
 import os
 import sys
+
+import usb.backend.libusb1
 
 # The driver's modules import each other by name. In a packaged engine they are at the top already.
 _DRIVER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "topdon_x3")
@@ -13,6 +16,29 @@ if _DRIVER not in sys.path:
 from native_x3_channel import X3Channel                         # noqa: E402, F401
 from seedkey import key_for_seed_algo31                         # noqa: E402, F401
 from tech2_process import TESTER, Tech2, j1850_crc              # noqa: E402, F401
+
+
+def _find_libusb(name: str) -> str | None:
+    """libusb is what the X3 needs. The packed engine has one with it and takes no other. From source it is an installed one,
+    or that of the Python package libusb-package."""
+    if hasattr(sys, "_MEIPASS"):
+        return next((os.path.join(sys._MEIPASS, f) for f in os.listdir(sys._MEIPASS) if f.startswith("libusb-1.0")), None)
+    if found := ctypes.util.find_library(name):
+        return found
+    try:
+        import libusb_package
+    except ImportError:
+        return None
+    return str(libusb_package.get_library_path() or "") or None
+
+
+def libusb() -> str | None:
+    """Which libusb is used, or None if there is none. pyusb keeps to the first one that it gets."""
+    backend = usb.backend.libusb1.get_backend(find_library=_find_libusb)
+    return backend and str(backend.lib._name)
+
+
+libusb()
 
 
 class X3Cable(Tech2):

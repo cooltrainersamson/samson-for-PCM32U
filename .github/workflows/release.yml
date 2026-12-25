@@ -1,18 +1,23 @@
 name: Release
 
+# Makes the installers for every system, then installs each of them on another machine and tries it. It is started by hand,
+# and only makes a release if "draft" is chosen:
+#
+#   1. Set the version (npm version --no-git-tag-version 0.1.0-alpha.6), give the changes a heading with it in CHANGELOG.md,
+#      and push that.
+#   2. gh workflow run release.yml --ref main -f draft=true
+#   3. Look at the draft on the Releases page, and publish it there. Nobody else sees it before. GitHub makes the tag then,
+#      and installed copies find the update: on Windows and Linux they install it by themselves.
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
-      ref:
-        description: "Tag or commit to release (e.g. v0.1.0-alpha.4)"
-        required: true
-        type: string
+      draft:
+        description: Put the installers into a draft of a release
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -20,109 +25,102 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            platform: mac
-            cmd: dist:mac
-          # Pinned to windows-2022 (not windows-latest). The current
-          # windows-latest runner (windows-2025) doesn't have a
-          # Visual Studio installation node-gyp can find, so the
-          # @serialport/bindings-cpp native rebuild fails. windows-2022
-          # ships VS 2022 BuildTools by default. Bump back to -latest
-          # once the windows-2025-vs2026 image is the default and
-          # known-working with our toolchain.
-          - os: windows-2022
-            platform: win
-            cmd: dist:win
-          - os: ubuntu-latest
-            platform: linux
-            cmd: dist:linux
+          # The engine only runs on the kind of processor that it was packed on, so there are two for the Mac.
+          - { name: mac-arm64, os: macos-latest, flags: --mac --arm64 }
+          - { name: mac-x64, os: macos-15-intel, flags: --mac --x64 }
+          - { name: windows, os: windows-latest, flags: --win --x64 }
+          # And only on this version of Linux or a later one, so this is not the newest.
+          - { name: linux, os: ubuntu-22.04, flags: --linux --x64 }
+    name: build ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.inputs.ref || github.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
-      - run: npm ci
-      - run: npm test
-      - run: npm run ${{ matrix.cmd }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Skip macOS code signing — no Apple Developer ID configured.
-          # Without this, electron-builder hangs trying to find a cert.
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
-          # Help node-gyp find the right Visual Studio on Windows runners.
-          # Harmless on non-Windows.
-          GYP_MSVS_VERSION: "2022"
-      - name: Upload artifacts
-        # Run even if a previous step failed so partial-platform releases
-        # still get the manifests + binaries that DID build.
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+      - uses: actions/setup-python@v5
         with:
-          name: samson-${{ matrix.platform }}
-          # latest-*.yml manifests are REQUIRED by electron-updater for
-          # auto-update to work. Without them, the app can find a release
-          # but won't recognize it as updateable.
+          python-version: "3.13"
+      - run: python -m pip install -r engine/requirements-dev.txt
+      - run: npm ci
+      - run: npm run build:engine
+      - run: npm run build
+      - run: npx electron-builder ${{ matrix.flags }} --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false" # there is no certificate to look for
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          # The .yml is where installed copies look for an update. The made-up ECU is for the next job.
           path: |
-            release/*.dmg
-            release/*.exe
-            release/*.AppImage
-            release/*.zip
+            release/Samson-*.dmg
+            release/Samson-*.exe
+            release/Samson-*.AppImage
             release/latest*.yml
-            release/latest*.yaml
-          if-no-files-found: warn
+            engine/dist/made-up-ecu.bin
+          if-no-files-found: error
 
-  create-release:
+  try:
     needs: build
-    # Run even if some matrix entries failed — we want partial-platform
-    # releases (e.g. mac+linux when Windows breaks) rather than no
-    # release at all.
-    if: ${{ always() && !cancelled() }}
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: mac-arm64, os: macos-15 }
+          - { name: mac-x64, os: macos-15-intel }
+          - { name: windows, os: windows-2022 }
+          - { name: windows, os: windows-latest }
+          - { name: linux, os: ubuntu-22.04, run: xvfb-run -a }
+          # Ubuntu 24.04 and later keep the sandbox of such apps from working, as README.md says.
+          - { name: linux, os: ubuntu-latest, run: xvfb-run -a, options: --no-sandbox }
+    name: try ${{ matrix.name }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          ref: ${{ github.event.inputs.ref || github.ref }}
+          node-version: "22"
       - uses: actions/download-artifact@v4
         with:
-          path: artifacts
-          merge-multiple: true
-      - name: List artifacts
-        run: find artifacts -type f | sort
-      - name: Resolve tag name
-        id: tag
-        run: |
-          if [ -n "${{ github.event.inputs.ref }}" ]; then
-            echo "name=${{ github.event.inputs.ref }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "name=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Wipe existing draft release (so renamed artifacts don't co-exist with old ones)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          # Best-effort: only deletes the GitHub Release row, not the git
-          # tag. If no draft exists, this is a no-op.
-          gh release delete "${{ steps.tag.outputs.name }}" --yes \
-            --repo "${{ github.repository }}" \
-            || echo "(no existing release to delete — continuing)"
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+          name: ${{ matrix.name }}
+      - shell: bash
+        run: ${{ matrix.run }} node scripts/try-installer.mjs ${{ matrix.options }}
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          tag_name: ${{ steps.tag.outputs.name }}
-          name: ${{ steps.tag.outputs.name }}
-          draft: true
-          generate_release_notes: true
-          fail_on_unmatched_files: false
-          files: |
-            artifacts/**/*.dmg
-            artifacts/**/*.exe
-            artifacts/**/*.AppImage
-            artifacts/**/*.zip
-            artifacts/**/latest*.yml
-            artifacts/**/latest*.yaml
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: screens of ${{ matrix.name }} on ${{ matrix.os }}
+          path: release/screens/
+          if-no-files-found: ignore
+
+  draft:
+    needs: [build, try]
+    if: inputs.draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: made
+      - name: One list of updates for both kinds of Mac
+        run: |
+          arm=made/mac-arm64/release/latest-mac.yml
+          x64=made/mac-x64/release/latest-mac.yml
+          { sed '/^files:/q' $arm; grep '^  ' $x64; sed '1,/^files:/d' $arm; } > latest-mac.yml
+          rm $arm $x64
+          cat latest-mac.yml
+      - name: Put everything into a draft
+        run: |
+          tag="v$(node -p "require('./package.json').version")"
+          awk -v tag="$tag" '/^## /{ on = index($0 " ", "## " tag " ") == 1; next } on' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "::error::CHANGELOG.md has nothing about $tag"; exit 1; }
+          case "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)" in
+            true) gh release delete "$tag" --yes ;;
+            false) echo "::error::$tag is published already. Set another version in package.json."; exit 1 ;;
+          esac
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$tag" --notes-file notes.md latest-mac.yml made/*/release/*

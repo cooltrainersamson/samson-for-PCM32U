@@ -1,4 +1,5 @@
-# For the tests, the simulated ECU and packaging
+# For the tests, the simulated ECU and packaging. libusb-package has the libusb that goes into the packed engine
 -r requirements.txt
+libusb-package
 pyinstaller
 unicorn

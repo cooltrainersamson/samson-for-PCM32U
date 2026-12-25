@@ -34,7 +34,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: python -m pip install numpy pyserial pyusb unicorn
+      - run: python -m pip install pyserial pyusb unicorn
       # What needs reads of real ECUs or the flash program is skipped: neither can be in here.
       - run: python -W ignore -m unittest discover -t . -s tests
         working-directory: engine

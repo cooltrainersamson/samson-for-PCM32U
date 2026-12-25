@@ -241,7 +241,7 @@ class EcuCode(unittest.TestCase):
 ALL = ("DNYY", "DJTF", "DSPX", "DNBN", "DLYW", "DPYX", "DHYW", "axiom")
 
 
-@unittest.skipUnless(unicorn and all(importlib.util.find_spec(m) for m in ("usb", "serial", "numpy")), "needs unicorn, pyusb, pyserial and numpy")
+@unittest.skipUnless(unicorn and all(importlib.util.find_spec(m) for m in ("usb", "serial")), "needs unicorn, pyusb and pyserial")
 @dumps.needed
 class MemoryAndKeys(unittest.TestCase):
     """The routines behind Mode 23, some memory, and Mode 27, seed and key, in every version of the software that there is
@@ -342,7 +342,7 @@ class MemoryAndKeys(unittest.TestCase):
                 self.assertEqual(ask(wrong), b"\x67\x02\x34", "it is open already")
 
 
-@unittest.skipUnless(unicorn and all(importlib.util.find_spec(m) for m in ("usb", "serial", "numpy")), "needs unicorn, pyusb, pyserial and numpy")
+@unittest.skipUnless(unicorn and all(importlib.util.find_spec(m) for m in ("usb", "serial")), "needs unicorn, pyusb and pyserial")
 @dumps.needed
 class WhoItIs(unittest.TestCase):
     """The routine that answers Mode 3C, in every version of the software that there is a read of. Samson asks it when

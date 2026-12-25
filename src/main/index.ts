@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell, dialog, powerSaveBlocker } from "electron";
+import { app, BrowserWindow, ipcMain, screen, shell, dialog, powerSaveBlocker } from "electron";
 import { autoUpdater } from "electron-updater";
 import { join, resolve } from "node:path";
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -65,8 +65,9 @@ function pickPython(): string {
   const wanted = process.env["PCM_TUNER_PYTHON"];
   if (wanted) return wanted;
   const hasDriver = (py: string): boolean =>
-    spawnSync(py, ["-c", "import usb, serial, numpy"], { timeout: 10_000 }).status === 0;
-  return ["python3", "/usr/local/bin/python3", "/opt/homebrew/bin/python3"].find(hasDriver) ?? "python3";
+    spawnSync(py, ["-c", "import usb, serial"], { timeout: 10_000, windowsHide: true }).status === 0;
+  const offline = process.platform === "win32" ? "python" : "python3";
+  return ["python3", "/usr/local/bin/python3", "/opt/homebrew/bin/python3", "python"].find(hasDriver) ?? offline;
 }
 
 /**
@@ -118,6 +119,7 @@ class PythonBridge {
     if (bundled) {
       child = spawn(bundled, [], {
         env: { ...process.env, ...told },
+        windowsHide: true, // or Windows would open a console window for it
       });
     } else {
       const py = pickPython();
@@ -125,6 +127,7 @@ class PythonBridge {
         process.env["PCM_TUNER_CORE"] ?? resolve(app.getAppPath(), "engine");
       child = spawn(py, ["-m", "pcm_tuner.bridge"], {
         cwd: core,
+        windowsHide: true,
         env: {
           ...process.env,
           ...told,
@@ -190,7 +193,7 @@ class PythonBridge {
     return child;
   }
 
-  /** Unpacking the shipped engine takes a few seconds; do it before the first click. */
+  /** The first start of the shipped engine can take a few seconds; do it before the first click. */
   warmUp(): void {
     this.ensure();
   }
@@ -215,9 +218,10 @@ class PythonBridge {
 const bridge = new PythonBridge();
 
 function createWindow(): void {
+  const screenSize = screen.getPrimaryDisplay().workAreaSize; // the laptop next to a car is often a small one
   mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 960,
+    width: Math.min(1440, screenSize.width),
+    height: Math.min(960, screenSize.height),
     minWidth: 1060,
     minHeight: 720,
     backgroundColor: "#0a0c10",

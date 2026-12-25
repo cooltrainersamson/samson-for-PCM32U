@@ -22,6 +22,7 @@ calibration, four bytes at a time (read_slowly). The same goes for any cable if 
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import io
 import os
@@ -42,11 +43,10 @@ PROVEN = {
     PROGRAM: "b5a2470b92570d25ac087e8ab9d96425686e28a071a28b3cbfb1fb53006d87c7",
     LOADER: "a05c469d7018cf74f804409539d2428a60f919a04a406d1d2e71ee3622af19f7",
 }
-#: Samson's own flash program. So far only the simulated ECU has run it. Until a real one has, it is used on request
-#: only: with SAMSON_OWN_PROGRAM=1, or in an app that was packed with it (build.sh --trial).
+#: Samson's own flash program. Every copy has it, but so far only simulated ECUs have run it. Until a real one has, it is
+#: used on request only: with SAMSON_OWN_PROGRAM=1.
 OWN_PROGRAM = "flash-program/samson_flash.bin"
-if os.environ.get("SAMSON_OWN_PROGRAM") == "1" or (
-        hasattr(sys, "_MEIPASS") and os.path.exists(os.path.join(sys._MEIPASS, OWN_PROGRAM))):
+if os.environ.get("SAMSON_OWN_PROGRAM") == "1":
     del PROVEN[PROGRAM]
     PROGRAM = OWN_PROGRAM
     PROVEN[PROGRAM] = "fb4210a5640ca3c22c908c5c03cc9b0d220e0b9cc335baab39c82815041f9e76"
@@ -86,11 +86,10 @@ def unfinished() -> Interrupted:
 def _proven(name: str) -> bytes:
     path = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), name)
     if not os.path.exists(path):
-        raise Problem("this copy of Samson can't read a whole ECU or write to one",
-                      why="that takes a small program that runs inside the ECU. The one Samson uses is based on PCM "
-                          "Hammer's, whose license does not allow passing it on, so it is not included",
-                      fix="you can still read its calibration, tune that, and build the file to write with another tool. "
-                          "engine/flash-program/README.md in Samson's source code says more")
+        raise Problem("reading a whole ECU and writing to one are switched off",
+                      why="they take a small program that runs inside the ECU. Samson has one, but no real ECU has run it yet",
+                      fix="you can read the calibration, tune that, and build the file to write with another tool. If you have a "
+                          "spare ECU to try the program on, engine/flash-program on Samson's GitHub page says how to switch it on")
     data = read_file(path)
     if hashlib.sha256(data).hexdigest() != PROVEN[name]:
         raise Problem(f"{os.path.basename(name)} is not the version that was proven "
@@ -112,9 +111,9 @@ def reading_problem(cable) -> Problem | None:
     if not cable.fast and PROGRAM != OWN_PROGRAM:
         return Problem(f"this copy of Samson can't read a whole ECU over the {cable.name}",
                        why="the adapter only has the normal bus speed, and the flash program in this copy has only ever run at high speed",
-                       fix="read its calibration instead: that has everything a tune changes. For the whole ECU, use a TOPDON X3, or a "
-                           "copy with Samson's own flash program, which is still on trial. engine/flash-program/README.md in Samson's "
-                           "source code says how to make one")
+                       fix="read its calibration instead: that has everything a tune changes. For the whole ECU, use a TOPDON X3, or "
+                           "Samson's own flash program, which is still on trial. engine/flash-program on Samson's GitHub page says "
+                           "how to switch it on")
     return None
 
 
@@ -133,9 +132,9 @@ class Session:
     reads_battery = True        # until a cable turns out not to answer that
 
     def __init__(self, say, cancelled=lambda: False, needs: str = "read", port: str | None = None, unfinished: bool = False):
-        """`needs`: what it is for: "identity", "calibration", "read" or "write". The first two take nothing but the ECU's
-        own software. `port`: which cable, if not any. `unfinished`: a write was cut off before, and without power this ECU
-        is lost."""
+        """`needs`: what it is for: "identity", "calibration", "read", "write", or to "finish" a write. The first two take
+        nothing but the ECU's own software, and the last one nothing but the flash program that this ECU is still running.
+        `port`: which cable, if not any. `unfinished`: a write was cut off before, and without power this ECU is lost."""
         self.say, self.cancelled = say, cancelled
         self.needs, self.port, self.unfinished = needs, port, unfinished
         self.t = None
@@ -170,12 +169,12 @@ class Session:
     def _connect(self) -> None:
         say = self.say
         say.phase("connect", "running", "Opening the cable")
-        just_ask = self.needs in ("identity", "calibration")
-        if not just_ask and (missing := flash_program_problem()):
+        just_ask, finish = self.needs in ("identity", "calibration"), self.needs == "finish"
+        if not just_ask and not finish and (missing := flash_program_problem()):
             raise missing
         self._open_cable()
-        cant = writing_problem(self.t) if self.needs == "write" else reading_problem(self.t)
-        if cant and not just_ask:
+        cant = writing_problem(self.t) if finish or self.needs == "write" else reading_problem(self.t)
+        if cant and not just_ask and not (finish and self.t.fast):
             raise cant                       # before the ECU is asked anything
         if not cant and PROGRAM == OWN_PROGRAM and self.needs != "calibration":
             say.narrate("connect", "This uses Samson's own flash program, which is still on trial.")
@@ -248,24 +247,32 @@ class Session:
             import tech2_flash_kernel
         except ImportError as e:
             raise Problem(f"the cable driver is not installed: {e}",
-                          fix="start the app with a Python that has pyusb, pyserial and numpy "
+                          fix="start the app with a Python that has pyusb and pyserial "
                               "(PCM_TUNER_PYTHON), or use the packaged app")
         self.K = tech2_flash_kernel
         try:
             self.t = t = transport.open_cable(self.port)
         except usb.core.USBError as e:
             raise NoCable("the cable could not be opened", why=str(e),
-                          fix="close any other program that uses it, unplug it, wait a minute and plug "
+                          fix="allow it to everybody on this computer: README.md in Samson's source code has the line for it"
+                          if _linux_forbids(e) else "close any other program that uses it, unplug it, wait a minute and plug "
                               "it back in")
         except usb.core.NoBackendError:
-            raise NoCable("the USB library is missing", fix="install libusb (brew install libusb)")
+            raise NoCable("the USB library is missing", fix="install libusb: brew install libusb on a Mac, or python -m pip install "
+                          "libusb-package on any system")
+        except NotImplementedError:          # what pyusb makes of "this driver does not let me", on Windows
+            raise NoCable("this computer does not let Samson use the TOPDON X3", why="Windows has another driver for it than "
+                          "Samson can work with. So far Samson has only been used with an X3 on a Mac",
+                          fix="use a Mac, or an OBDLink or ELM327 adapter to read the calibration")
         except RuntimeError as e:
             raise NoCable("no cable found", why=str(e) if self.port else "there is no TOPDON X3, and nothing on a serial port "
                           "that is surely an OBD adapter", fix="plug the cable into this computer. If it is an OBD adapter and "
                           "already plugged in, test the cable in Connect and choose its port there")
         except OSError as e:                 # a serial port's name often has the adapter's serial number in it
             raise NoCable("the OBD adapter does not work", why=re.sub(r"\d{6,}", "…", str(e)),
-                          fix="close any other program that uses it, unplug it, plug it back in and try again")
+                          fix="add yourself to the group that may use it: sudo usermod -a -G dialout $USER (on Arch Linux the "
+                          "group is uucp). Then restart the computer" if _linux_forbids(e) else
+                          "close any other program that uses it, unplug it, plug it back in and try again")
         self.port, self.piece = t.port, min(self.piece, t.piece)        # from here on it has to be this one
         raw = t._raw
 
@@ -727,17 +734,21 @@ class Session:
             raise Cancelled()
 
 
+def _linux_forbids(e: OSError) -> bool:
+    """Linux only lets an administrator use most cables, until it is told otherwise."""
+    return sys.platform == "linux" and e.errno == errno.EACCES
+
+
 def driver_problem() -> str | None:
     """What is missing to talk to a cable, or None. Loads and uses all of it, but opens no device."""
     try:
-        import usb.backend.libusb1
         from . import serial_adapter, transport  # noqa: F401
         import tech2_flash_kernel                # noqa: F401
         import topdon_x3_driver
         ch = transport.X3Channel()
         ch.build_connect(10400), ch.build_pass_filter(b"\x6C\xF1\x10"), ch.build_write_msgs(_QUIET), ch.build_read_msgs()
         topdon_x3_driver.build_frame(topdon_x3_driver.X3Session.CAPTURED_TAG_POOL[0], 1, 3)
-        return None if usb.backend.libusb1.get_backend() else "libusb is missing"
+        return None if transport.libusb() else "libusb is missing"
     except (ImportError, OSError, ValueError) as e:
         return str(e)
 

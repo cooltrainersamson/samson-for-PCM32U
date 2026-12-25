@@ -1,7 +1,7 @@
 """Tests of sessions with the ECU, against the simulated cable and ECU (pcm_tuner.sim). No hardware: the simulator
 takes the place of the USB device, and the ECU runs the real flash program.
 
-They need pyusb, pyserial, numpy, unicorn, the flash program and the reads that dumps.py lists, and are skipped without them.
+They need pyusb, pyserial, unicorn, the flash program and the reads that dumps.py lists, and are skipped without them.
 test_live_own_program.py runs all of them once more, with Samson's own flash program.
 """
 from __future__ import annotations
@@ -17,9 +17,9 @@ from unittest import mock
 from pcm_tuner import image, live
 from tests.dumps import HERE, read
 
-CAN = HERE and all(importlib.util.find_spec(m) for m in ("usb", "serial", "numpy", "unicorn"))
+CAN = HERE and all(importlib.util.find_spec(m) for m in ("usb", "serial", "unicorn"))
 READY = CAN and not live.flash_program_problem()
-WHY = "needs pyusb, pyserial, numpy, unicorn, the flash program and the reads that tests/dumps.py lists"
+WHY = "needs pyusb, pyserial, unicorn, the flash program and the reads that tests/dumps.py lists"
 if CAN:
     from pcm_tuner import sim
 

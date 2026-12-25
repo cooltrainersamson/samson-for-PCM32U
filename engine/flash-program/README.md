@@ -5,30 +5,46 @@ Samson reads and writes the ECU with a small program that it loads into the ECU'
 | | `pcm32u_write_kernel.bin` | `samson_flash.bin` |
 |---|---|---|
 | Where it comes from | based on the kernels of [PCM Hammer](https://github.com/PcmHammer/PcmHammer) | written for Samson, MIT License |
-| Is it in this repository? | **No**, and not in anything you can download. Their license does not allow passing it on outside PCM Hammer | Yes, with its source |
+| Is it in this repository? | **No**, and not in anything you can download. Their license does not allow passing it on outside PCM Hammer | Yes, with its source, and in the installers |
 | Has it written a real ECU? | Yes, in July 2026 | **Not yet.** Only simulated ones |
-| When does Samson use it? | If you have the file and put it in this folder | Only if you ask for it |
+| When does Samson use it? | If you have the file and put it in this folder | Only if you [ask for it](#samsons-own) |
 | Can it read over an OBDLink? | No. It has only ever run at the high bus speed, which an OBDLink doesn't have | Yes. It works at both speeds. Samson never flashes at the normal one |
 
-Without either of them, Samson can test the cable, identify an ECU, read its calibration by asking the ECU's own software,
+With neither of them in use, Samson can test the cable, identify an ECU, read its calibration by asking the ECU's own software,
 tune that, switch trouble codes and build files for a bench programmer or another cable tool. It can't read a whole ECU
 or write to one.
 
 Samson only uses the exact versions whose SHA-256 is in `PROVEN` in `../pcm_tuner/live.py`. `npm run pack` makes an app
-with the first one for your own use; the installers that `npm run dist:mac` and the like make contain neither.
+with the first one for your own use; the installers only have Samson's own.
 
 `stage1.s` is the loader that starts them. That is Samson's own, and `stage1.bin` is built from it.
 
 ## Samson's own
 
-To use it, start Samson from a terminal:
+**It is switched off until you ask for it.** To switch it on, close Samson and start it from a terminal like this. It
+stays on until you close it. An installed copy:
+
+```
+# Mac
+SAMSON_OWN_PROGRAM=1 "/Applications/Samson for PCM32U.app/Contents/MacOS/Samson for PCM32U"
+
+# Linux
+SAMSON_OWN_PROGRAM=1 ./Samson-*.AppImage --no-sandbox
+
+# Windows, in the Command Prompt
+set SAMSON_OWN_PROGRAM=1
+"%LOCALAPPDATA%\Programs\samson-for-pcm32u\Samson for PCM32U.exe"
+```
+
+From source:
 
 ```
 SAMSON_OWN_PROGRAM=1 npm run dev:sim     # with the simulated ECU
 SAMSON_OWN_PROGRAM=1 npm run dev         # with a real one
 ```
 
-`./build.sh --trial` in the folder above makes an engine for a packaged app that uses it.
+To finish a write that was cut off, Samson does not need it: what already runs in the ECU is enough. So if Samson or the
+computer has crashed, it doesn't matter how you start it again.
 
 **No real ECU has run it yet. The first one should be a spare, on the bench: [BENCH_TEST.md](BENCH_TEST.md) says how.**
 

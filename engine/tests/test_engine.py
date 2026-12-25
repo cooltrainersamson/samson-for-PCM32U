@@ -18,7 +18,7 @@ from tests import made_up_ecu
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ECU = made_up_ecu.build()
-CABLE = all(importlib.util.find_spec(m) for m in ("usb", "numpy"))
+CABLE = importlib.util.find_spec("usb") is not None
 SIMULATOR = CABLE and all(importlib.util.find_spec(m) for m in ("serial", "unicorn"))
 
 
@@ -37,9 +37,9 @@ class Offline(unittest.TestCase):
             f.write(data)
         return path
 
-    def talk(self, *lines) -> list[dict]:
-        sent = "".join((line if isinstance(line, str) else json.dumps(line)) + "\n" for line in lines)
-        p = subprocess.run([sys.executable, "-m", "pcm_tuner.bridge"], cwd=os.path.dirname(HERE), input=sent, text=True,
+    def talk(self, *lines, start=("-m", "pcm_tuner.bridge")) -> list[dict]:
+        sent = "".join((line if isinstance(line, str) else json.dumps(line, ensure_ascii=False)) + "\n" for line in lines)
+        p = subprocess.run([sys.executable, *start], cwd=os.path.dirname(HERE), input=sent, encoding="utf-8",
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
         self.assertEqual((p.returncode, p.stderr), (0, ""))
         return [json.loads(line) for line in p.stdout.splitlines()]
@@ -54,6 +54,21 @@ class Offline(unittest.TestCase):
     def build(self, *edits, dump=None):
         return self.ask("build-image", baseline=dump or self.dump, out_dir=self.dir,
                         edits=[dict(zip(("table", "row", "col", "value"), e)) for e in edits])
+
+    def test_what_is_missing_is_named(self):
+        """And the engine still starts, because dumps need none of it."""
+        for package in ("usb", "serial"):
+            start = ("-c", f"import sys; sys.modules[{package!r}] = None; from pcm_tuner import bridge; bridge.main()")
+            engine = next(e["value"] for e in self.talk({"id": 1, "cmd": "ping"}, start=start) if e.get("key") == "engine")
+            self.assertTrue(engine["driver_problem"])
+            self.assertIsNone(engine["libusb"])
+
+    def test_a_folder_may_have_any_name(self):
+        """The app sends it in UTF-8, and Windows would take it for something else."""
+        os.mkdir(os.path.join(self.dir, "José's ECU 車"))
+        path = self.save(os.path.join("José's ECU 車", "é.bin"), ECU)
+        dump, error = self.ask("locate", path=path)
+        self.assertEqual((dump and dump["path"], error), (path, None))
 
     def test_everything_is_found_in_an_ecu_nobody_has_seen(self):
         dump, _ = self.ask("locate", path=self.dump)
@@ -141,7 +156,7 @@ class Definitions(unittest.TestCase):
                 self.assertEqual(formats.encode(name, formats.decode(name, raw)), raw, name)
 
 
-@unittest.skipUnless(CABLE, "needs pyusb and numpy")
+@unittest.skipUnless(CABLE, "needs pyusb")
 class Frames(unittest.TestCase):
     """What the X3 gets to see. A wrong bit in a frame's CRC, and it says nothing."""
 
@@ -166,7 +181,7 @@ class Frames(unittest.TestCase):
         self.assertEqual(hashlib.sha256(b"".join(frames)).hexdigest(), "60f30719888504653656ec852ac61bed205d62a5c5efeb38ccb15ca88f810516")
 
 
-@unittest.skipUnless(SIMULATOR, "needs pyusb, pyserial, numpy and unicorn")
+@unittest.skipUnless(SIMULATOR, "needs pyusb, pyserial and unicorn")
 class WithoutTheFlashProgram(unittest.TestCase):
     def setUp(self):
         from pcm_tuner import sim
@@ -188,7 +203,7 @@ class WithoutTheFlashProgram(unittest.TestCase):
         return {e["key"]: e["value"] for e in self.events if e["type"] == "result"}
 
     def test_the_cable_can_be_tested(self):
-        found, why = self.do("probe-cable")["cable_capability"], "this copy of Samson can't read a whole ECU or write to one"
+        found, why = self.do("probe-cable")["cable_capability"], "reading a whole ECU and writing to one are switched off"
         self.assertEqual((found["tier"], found["cable"], found["battery"]), ("VPW_4X", "TOPDON X3", 12.6))
         self.assertEqual((found["cant_read"]["message"], found["cant_write"]["message"]), (why, why))
         self.assertFalse(any(m[3] == 0x36 for m in self.ecu.log), "a cable test must not load anything")
@@ -199,16 +214,17 @@ class WithoutTheFlashProgram(unittest.TestCase):
         self.assertFalse(any(m[3] in (0x27, 0x34, 0x36) for m in self.ecu.log), "nothing is unlocked or loaded")
 
     def test_nothing_else_is_tried(self):
-        want = "this copy of Samson can't read a whole ECU or write to one"
-        for cmd, args in (("recover", {}), ("backup", {"path": os.path.join(HERE, "not-there.bin")})):
+        want = "reading a whole ECU and writing to one are switched off"
+        for cmd, args in (("dump", {"path": os.path.join(HERE, "not-there.bin")}), ("backup", {"path": os.path.join(HERE, "not-there.bin")})):
             self.do(cmd, **args)
             self.assertEqual([e["message"] for e in self.events if e["type"] == "error"], [want], cmd)
         self.assertEqual(self.ecu.log, [], "the ECU was not even asked anything")
 
     def test_the_app_is_told_when_it_starts(self):
         engine = self.do("ping")["engine"]
-        self.assertEqual(engine["flash_program_problem"]["message"], "this copy of Samson can't read a whole ECU or write to one")
+        self.assertEqual(engine["flash_program_problem"]["message"], "reading a whole ECU and writing to one are switched off")
         self.assertIn(engine["driver_problem"], (None, "libusb is missing"))
+        self.assertEqual(engine["libusb"] is None, engine["driver_problem"] is not None)
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ from pcm_tuner import live
 from pcm_tuner.image import crc32
 from tests import made_up_ecu
 
-READY = all(importlib.util.find_spec(m) for m in ("usb", "serial", "numpy", "unicorn"))
+READY = all(importlib.util.find_spec(m) for m in ("usb", "serial", "unicorn"))
 if READY:
     from tests import strict_ecu
     from tests.strict_ecu import MS, US, Bench, block
@@ -123,7 +123,7 @@ class TheFile(unittest.TestCase):
             self.assertEqual(self.ask_live(**env)[0], "flash-program/pcm32u_write_kernel.bin")
 
 
-@unittest.skipUnless(READY, "needs pyusb, pyserial, numpy and unicorn")
+@unittest.skipUnless(READY, "needs pyusb, pyserial and unicorn")
 class OnTheECU(unittest.TestCase):
     def fresh(self, flash: bytes = ECU, **options) -> Bench:
         """An ECU in which the program was just started."""

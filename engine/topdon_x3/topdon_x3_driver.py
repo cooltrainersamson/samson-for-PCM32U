@@ -19,13 +19,13 @@ from __future__ import annotations
 
 import os
 import struct
-from pathlib import Path
 from typing import Optional
 
 os.environ.setdefault("DYLD_LIBRARY_PATH", "/opt/homebrew/opt/libusb/lib")
-import numpy as np
 import usb.core
 import usb.util
+
+from crc_bits import add_up, captured
 
 VID, PID = 0xA8A8, 0x2534
 EP_OUT, EP_IN = 0x02, 0x81
@@ -34,34 +34,18 @@ PREAMBLE = b"\x55\x55\xAA\xAA"
 SEC_CONST = 0xAAAA5569
 FLAGS_CONSTANT = 0xFFFFFFFF
 
-_HERE = Path(__file__).parent
-_F_PATH = _HERE / "crc_F_len40.npy"
-_CONST_PATH = _HERE / "crc_const_len40.txt"
-
-_F_LEN40: Optional[np.ndarray] = None
-_CRC_CONST_LEN40: Optional[int] = None
-
-
-def _load_crc_artifacts() -> tuple[np.ndarray, int]:
-    global _F_LEN40, _CRC_CONST_LEN40
-    if _F_LEN40 is None:
-        _F_LEN40 = np.load(_F_PATH)
-        _CRC_CONST_LEN40 = int(_CONST_PATH.read_text().strip(), 16)
-    return _F_LEN40, _CRC_CONST_LEN40  # type: ignore
+_LEN40: Optional[tuple[int, list[int]]] = None       # the constant of the 40-byte frames, and a row for each of their bits
 
 
 def crc_for_len40_body(body: bytes) -> int:
     """The CRC of a 40-byte frame, given without it."""
-    F, K = _load_crc_artifacts()
+    global _LEN40
     if len(body) != 36:
         raise ValueError(f"len40-frame body must be 36 bytes, got {len(body)}")
-    bits = np.unpackbits(np.frombuffer(body, dtype=np.uint8), bitorder="little")
-    out_bits = (bits @ F) % 2
-    pred = 0
-    for k in range(32):
-        if out_bits[k]:
-            pred |= 1 << k
-    return pred ^ K
+    if _LEN40 is None:
+        constant, tables = captured()
+        _LEN40 = constant, tables[40]
+    return _LEN40[0] ^ add_up(_LEN40[1], int.from_bytes(body, "little"))
 
 
 def build_frame(tag: int, status: int, cmd: int) -> bytes:

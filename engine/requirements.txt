@@ -1,4 +1,3 @@
-# The cable driver. It also needs libusb: brew install libusb
-numpy
+# For the cables. The TOPDON X3 also needs libusb: brew install libusb on a Mac, or your Linux's libusb-1.0 package
 pyserial
 pyusb

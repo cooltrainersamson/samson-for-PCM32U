@@ -153,7 +153,11 @@ def command(phase: str):
 def cmd_ping(_args) -> None:
     """Whether this engine is complete. The app asks when it starts, and the packaging script on a fresh build."""
     from . import live
-    EM.result("init", "engine", {"driver_problem": live.driver_problem(), "flash_program_problem": _told(live.flash_program_problem())})
+    problem = live.driver_problem()
+    if problem is None:
+        from .transport import libusb
+    EM.result("init", "engine", {"driver_problem": problem, "flash_program_problem": _told(live.flash_program_problem()),
+                                 "libusb": None if problem else libusb()})
     if UNFINISHED:
         _tell(busy=SESSION is not None)
 
@@ -318,8 +322,8 @@ def live_command(title: str, phase: str):
 
 
 def _enter(needs: str = "read"):
-    """Connect, to read, to "write" or only for the "identity". Raises, and keeps the session, if a write that was cut
-    off has to be finished first."""
+    """Connect, for what live.Session calls `needs`. Raises, and keeps the session, if a write that was cut off has to be
+    finished first."""
     global SESSION, UNFINISHED
     from . import live
     if SESSION is not None:
@@ -573,7 +577,7 @@ def cmd_recover(args) -> None:
         SESSION.close()
         SESSION = None
     with contextlib.suppress(live.Interrupted):
-        _enter("write")
+        _enter("finish")
     s = SESSION
     if s.whole:
         _finish(s, already=True)
@@ -701,6 +705,9 @@ def _handle(line: str) -> None:
 
 
 def main() -> int:
+    # On Windows these would take another encoding, and a folder named José would not be found.
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace" if stream is sys.stderr else "surrogateescape")
     EM.out, sys.stdout = sys.stdout, Prints()
     todo: queue.SimpleQueue = queue.SimpleQueue()
 

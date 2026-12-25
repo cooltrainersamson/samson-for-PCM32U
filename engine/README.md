@@ -4,8 +4,8 @@ This does Samson's work with dumps and with the ECU: it reads, tunes and flashes
 6VE1 V6, Motorola 68332, big-endian, 1 MB AM29F800BB flash).
 
 The app starts `python3 -m pcm_tuner.bridge` in this folder and exchanges JSON lines with it. The commands and
-events are described at the top of `bridge.py`. For a packaged app, `build.sh` turns all of this into one file that
-needs no Python.
+events are described at the top of `bridge.py`. For a packaged app, `npm run build:engine` puts all
+of this into a folder with a Python of its own, so that the app needs none.
 
 | `pcm_tuner/` | What it does | Cable |
 |---|---|---|
@@ -33,8 +33,8 @@ it is never asked for the flash chip. Without `loads`, or without a flash progra
 own software does by itself: it says who it is (Mode 3C, `image.TOLD`), and it hands out its calibration, four bytes
 at a time (Mode 23, `live.Session.read_slowly`).
 
-`flash-program/` is for the programs that run inside the ECU. Samson's own is there, but no real ECU has run it yet,
-so it is used only on request. The proven one is based on PCM Hammer's and **not included**. The
+`flash-program/` is for the programs that run inside the ECU. Samson's own is there and in the installers, but no real
+ECU has run it yet, so it is used only on request. The proven one is based on PCM Hammer's and **not included**. The
 [README](flash-program/README.md) there says why, and what works without it.
 
 ## An ECU nobody has seen

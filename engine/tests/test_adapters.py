@@ -9,6 +9,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import sys
 import tempfile
 import types
 import unittest
@@ -18,9 +19,10 @@ from pcm_tuner import bridge, image, layouts, live
 from tests import made_up_ecu
 from tests.test_flash_program import OwnProgram
 
-CAN = all(importlib.util.find_spec(m) for m in ("usb", "serial", "numpy", "unicorn"))
+CAN = all(importlib.util.find_spec(m) for m in ("usb", "serial", "unicorn"))
 if CAN:
     import serial
+    import usb.core
 
     from pcm_tuner import serial_adapter, sim, transport
 
@@ -38,7 +40,7 @@ def may_change_flash(message: bytes) -> bool:
     return body[:2] in (b"\x3d\x01", b"\x3d\x05", b"\x3d\x07") or body[:1] == b"\x36" and int.from_bytes(body[4:7], "big") < 0xFF8000
 
 
-@unittest.skipUnless(CAN, "needs pyusb, pyserial, numpy and unicorn")
+@unittest.skipUnless(CAN, "needs pyusb, pyserial and unicorn")
 class AdapterCase(unittest.TestCase):
     def setUp(self):
         out = contextlib.redirect_stdout(io.StringIO())
@@ -893,6 +895,87 @@ class TheX3(Commands):
         self.assertEqual(error["message"], "the OBD adapter does not work")
         self.assertIn("could not open port /dev/cu.usbserial-…", error["why"])
         self.assertNotIn("999999", self.report())
+
+    def test_a_cable_that_linux_keeps_to_itself(self):
+        """Which is how it comes. Another program that uses the cable is not the reason then."""
+        self.plug("elm327")
+        forbidden = {"probe-cable": mock.patch.object(serial, "Serial", side_effect=serial.SerialException(13, "Permission denied")),
+                     "identify": mock.patch("usb.core.find", side_effect=usb.core.USBError("Access denied", -3, 13))}
+        for command, patch in forbidden.items():
+            for system, fix in (("linux", ("dialout", "README.md")), ("win32", ("close any other program",)), ("darwin", ("close any other program",))):
+                with self.subTest(command, system=system), patch, mock.patch.object(sys, "platform", system):
+                    self.assertTrue(any(f in self.do(command)[1]["fix"] for f in fix))
+
+    def test_a_cable_that_windows_has_another_driver_for(self):
+        ecu = self.plug(None)
+        with mock.patch("usb.core.find", side_effect=NotImplementedError("Operation not supported or unimplemented on this platform")):
+            _, error = self.do("probe-cable")
+            self.assertEqual(error["message"], "this computer does not let Samson use the TOPDON X3")
+            self.assertIn("OBDLink or ELM327", error["fix"])
+            ecu.cable = sim.SerialPort(ecu, "elm327")
+            self.named(ecu.cable)
+            self.assertEqual(self.do("probe-cable")[0]["cable_capability"]["cable"], "ELM327 v1.5")
+
+
+class AWriteThatWasCutOff(OwnProgram, Commands):
+    """And then somebody opens Samson again without switching the flash program on. The ECU still runs it, and that is all it
+    takes to finish. Nobody may be told then that this copy of Samson can't write."""
+
+    def setUp(self):
+        super().setUp()
+        self.ecu = self.plug(None)
+        self.staged = self.do("flash-stage", path=self.dump, edits=[EDIT])[0]["staged"]
+        self.ecu.fail_programs_at = 0xF000
+        self.assertEqual(self.do("flash-commit", crc=self.staged["crc"])[1]["message"], "the write is not finished")
+        self.ecu.fail_programs_at = None
+        bridge.SESSION.close()
+        bridge.SESSION, bridge.UNFINISHED = None, True      # which is how the app starts the engine then
+        gone = "flash-program/not-there.bin"
+        for patch in (mock.patch.object(live, "PROGRAM", gone), mock.patch.object(live, "PROVEN", {gone: ""})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.assertIsNotNone(self.do("ping")[0]["engine"]["flash_program_problem"])
+        self.ecu.log.clear()
+
+    def assertFinished(self, got, calibration: bytes):
+        self.assertTrue(got["flashed"]["restarted"])
+        self.assertEqual(got["session"], {"busy": False, "unfinished": False, "staged": False})
+        self.assertEqual(bytes(self.ecu.flash[0x8000:0x10000]), calibration)
+        self.assertFalse(any(m[3] in (0x27, 0x34) for m in self.ecu.log), "nothing is unlocked or loaded for it")
+
+    def test_the_copy_in_the_ecu_finishes_it(self):
+        got, _ = self.do("recover")
+        with open(os.path.join(self.dir, self.staged["file"]), "rb") as f:
+            self.assertFinished(got, f.read())
+        self.assertEqual(got["flashed"]["crc"], self.staged["crc"])
+
+    def test_a_backup_finishes_it(self):
+        self.ecu.flash[0xE0100] ^= 1
+        self.ecu.kernel.m.mem_write(0xE0000, bytes(self.ecu.flash[0xE0000:0xF0000]))
+        self.assertEqual(self.do("recover")[1]["message"], "the copy in the ECU is not usable either")
+        backup = next(os.path.join(self.dir, f) for f in os.listdir(self.dir) if f.endswith(".before.sa3.bin"))
+        self.assertFinished(self.do("recover", image=backup)[0], ECU[0x8000:0x10000])
+
+    def test_only_over_a_cable_that_has_the_speed_for_it(self):
+        x3, self.ecu.cable = self.ecu.cable, sim.SerialPort(self.ecu, "elm327")
+        self.named(self.ecu.cable)
+        got, error = self.do("recover")
+        self.assertRegex(error["message"], "^Samson does not flash over")
+        self.assertTrue(got["session"]["unfinished"])
+        self.ecu.cable = x3
+        self.assertFalse(self.do("recover")[0]["session"]["unfinished"])
+
+    def test_an_ecu_that_has_a_whole_calibration_again(self):
+        """Somebody else finished it, or its chip was written on the bench."""
+        self.do("recover")
+        bridge.UNFINISHED = True
+        got, error = self.do("recover")
+        self.assertEqual((error, got["session"]["unfinished"]), (None, False))
+
+    def test_a_new_write_still_needs_the_program(self):
+        self.do("recover")
+        for command, args in (("dump", {"path": os.path.join(self.dir, "x.bin")}), ("flash-stage", {"path": self.dump, "edits": [EDIT]})):
+            self.assertEqual(self.do(command, **args)[1]["message"], "reading a whole ECU and writing to one are switched off")
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ cd "$(dirname "$0")"
 
 PY=python3
 for p in ${PYTHON:+"$PYTHON"} python3 /usr/local/bin/python3 /opt/homebrew/bin/python3; do
-  if "$p" -c "import numpy, serial, unicorn, usb" 2>/dev/null; then PY="$p"; break; fi
+  if "$p" -c "import serial, unicorn, usb" 2>/dev/null; then PY="$p"; break; fi
 done
 
 chip="$(mktemp -d)"

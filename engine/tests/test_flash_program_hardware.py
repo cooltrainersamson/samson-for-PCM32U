@@ -281,7 +281,7 @@ class Quiet:
     progress = narrate = warning = wire = phase
 
 
-@unittest.skipUnless(READY, "needs pyusb, pyserial, numpy and unicorn")
+@unittest.skipUnless(READY, "needs pyusb, pyserial and unicorn")
 class Sessions(OwnProgram, unittest.TestCase):
     """The app's own code, from connecting to restarting the ECU, against the strict ECU."""
 
