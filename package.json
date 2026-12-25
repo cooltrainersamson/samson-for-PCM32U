@@ -1,7 +1,7 @@
 {
   "name": "samson-for-pcm32u",
   "version": "0.1.0-alpha.5",
-  "description": "Open-source read-only diagnostic tool for GM/Isuzu PCM32U ECUs",
+  "description": "Open-source tuning tool for the Delphi PCM32U ECU in Isuzu and GM vehicles",
   "license": "MIT",
   "author": "cooltrainersamson",
   "repository": {
@@ -19,13 +19,15 @@
     "catalog:dtcs": "jiti scripts/catalog-dtcs.ts",
     "probe:dtc-status": "jiti scripts/probe-dtc-status.ts",
     "dev": "unset ELECTRON_RUN_AS_NODE && electron-vite dev",
+    "dev:sim": "PCM_TUNER_ENGINE=\"$PWD/../rodeoecu/simulated-ecu.sh\" npm run dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
-    "pack": "electron-vite build && electron-builder --dir",
-    "dist:mac": "electron-vite build && electron-builder --mac",
-    "dist:win": "electron-vite build && electron-builder --win",
-    "dist:linux": "electron-vite build && electron-builder --linux",
-    "dist:all": "electron-vite build && electron-builder -mwl"
+    "build:engine": "../rodeoecu/build-engine.sh",
+    "pack": "npm run build:engine && electron-vite build && electron-builder --dir",
+    "dist:mac": "npm run build:engine && electron-vite build && electron-builder --mac",
+    "dist:win": "npm run build:engine && electron-vite build && electron-builder --win",
+    "dist:linux": "npm run build:engine && electron-vite build && electron-builder --linux",
+    "dist:all": "npm run build:engine && electron-vite build && electron-builder -mwl"
   },
   "build": {
     "appId": "com.cooltrainersamson.samson-pcm32u",
@@ -37,6 +39,12 @@
     "files": [
       "out/**/*",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../rodeoecu/dist/pcm-tuner-engine",
+        "to": "engine/pcm-tuner-engine"
+      }
     ],
     "asarUnpack": [
       "**/node_modules/@serialport/**",

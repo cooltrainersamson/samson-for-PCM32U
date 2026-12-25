@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+Samson is now a tuning tool. The read-only ELM327 diagnostic is replaced by a
+Python engine that works over the TOPDON X3.
+
+- **Read:** identify the ECU, read all of it or back up its calibration.
+- **Tune:** edit 26 tables for fuel, full throttle, spark, limits, idle and injectors. Each is
+  recognized by the code in your ECU that uses it, so they are found wherever a calibration
+  keeps them, also in one Samson has never seen.
+- Opening a read shows what was found: the car the ECU was made for, whether the read is good
+  or what is wrong with it, and where every table is.
+- **Codes:** switch off transmission codes after a manual swap, and cruise and
+  traction control codes.
+- **Flash:** write a tune in two steps, put an earlier calibration back, and finish a
+  write that was cut off.
+- P1271 to P1299 were named after transmission solenoids and fueling. They are the
+  accelerator pedal and throttle checks, and now say so.
+
 ## v0.1.0-alpha.5 — 2026-05-08
 
 Fourth alpha release. Headline: **the tool now identifies ECUs that

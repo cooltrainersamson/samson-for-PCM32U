@@ -1,17 +1,24 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
   RunEvent,
-  RunOptions,
+  Command,
   PlatformInfo,
-  PortInfo,
   UpdateEvent,
 } from "../shared/ipc/events";
 
 export interface SamsonApi {
   getPlatformInfo(): Promise<PlatformInfo>;
   getVersion(): Promise<string>;
-  listPorts(): Promise<PortInfo[]>;
-  startRun(options: RunOptions): Promise<void>;
+  /** Open a file dialog for an ECU dump .bin; returns its absolute path or null. */
+  pickDump(): Promise<string | null>;
+  /** Save dialog for a read of the ECU; returns the chosen path or null. */
+  pickSavePath(title: string, name: string): Promise<string | null>;
+  /** Save dialog for a tune file; returns the chosen path or null. */
+  saveTune(text: string, suggestedPath: string): Promise<string | null>;
+  /** Open dialog for a tune file; returns its path and text or null. */
+  openTune(): Promise<{ path: string; text: string } | null>;
+  /** Send a command to the persistent Python engine worker. */
+  sendCommand(cmd: Command): Promise<void>;
   cancelRun(): Promise<void>;
   saveReport(markdown: string, suggestedFilename: string): Promise<string | null>;
   onEvent(callback: (event: RunEvent) => void): () => void;
@@ -23,8 +30,12 @@ export interface SamsonApi {
 const api: SamsonApi = {
   getPlatformInfo: () => ipcRenderer.invoke("samson:getPlatformInfo"),
   getVersion: () => ipcRenderer.invoke("samson:getVersion"),
-  listPorts: () => ipcRenderer.invoke("samson:listPorts"),
-  startRun: (options) => ipcRenderer.invoke("samson:startRun", options),
+  pickDump: () => ipcRenderer.invoke("samson:pickDump"),
+  pickSavePath: (title, name) => ipcRenderer.invoke("samson:pickSavePath", { title, name }),
+  saveTune: (text, suggestedPath) =>
+    ipcRenderer.invoke("samson:saveTune", { text, suggestedPath }),
+  openTune: () => ipcRenderer.invoke("samson:openTune"),
+  sendCommand: (cmd) => ipcRenderer.invoke("samson:sendCommand", cmd),
   cancelRun: () => ipcRenderer.invoke("samson:cancelRun"),
   saveReport: (markdown, suggestedFilename) =>
     ipcRenderer.invoke("samson:saveReport", { markdown, suggestedFilename }),

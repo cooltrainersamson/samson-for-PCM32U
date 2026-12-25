@@ -45,6 +45,9 @@ export const DESCRIPTOR_TABLE_LENGTH = 256;
 // been kept where they overlap. Descriptions follow SAE J2012 for the
 // standard P0xxx codes; P1xxx codes use the GM/Isuzu interpretation
 // that matches the surrounding cluster (e.g. ECT/IAT P11xx pairs).
+// P1271-P1299 are the drive-by-wire checks. They used to be labelled as
+// transmission solenoids and fueling here; Isuzu's manual-transmission
+// calibration keeps every one of them on.
 export const DTC_DB: readonly DtcEntry[] = [
   { addr: 0x00f96c, code: "P1850", desc: "TCC PWM Solenoid Electrical",                defaultByte: 0xc0, category: "TCC" },
   { addr: 0x00f978, code: "P1574", desc: "EBTCM Class 2 Communication",                defaultByte: 0xc0, category: "Comm" },
@@ -81,17 +84,17 @@ export const DTC_DB: readonly DtcEntry[] = [
   { addr: 0x00fa14, code: "P0355", desc: "Ignition Coil E Primary/Secondary",          defaultByte: 0x60, category: "Ignition" },
   { addr: 0x00fa18, code: "P0356", desc: "Ignition Coil F Primary/Secondary",          defaultByte: 0x60, category: "Ignition" },
   { addr: 0x00fa24, code: "P1514", desc: "TPS / MAF Mismatch (A)",                     defaultByte: 0x60, category: "TPS" },
-  { addr: 0x00fa28, code: "P1271", desc: "Manufacturer A/T Solenoid (P1271)",          defaultByte: 0xc0, category: "Solenoid" },
-  { addr: 0x00fa2c, code: "P1273", desc: "Manufacturer A/T Solenoid (P1273)",          defaultByte: 0xc0, category: "Solenoid" },
-  { addr: 0x00fa30, code: "P1272", desc: "Manufacturer A/T Solenoid (P1272)",          defaultByte: 0xc0, category: "Solenoid" },
-  { addr: 0x00fa34, code: "P1275", desc: "Manufacturer A/T Solenoid (P1275)",          defaultByte: 0xa0, category: "Solenoid" },
-  { addr: 0x00fa38, code: "P1280", desc: "Manufacturer A/T Solenoid (P1280)",          defaultByte: 0xa0, category: "Solenoid" },
-  { addr: 0x00fa3c, code: "P1285", desc: "Manufacturer A/T Solenoid (P1285)",          defaultByte: 0xa0, category: "Solenoid" },
+  { addr: 0x00fa28, code: "P1271", desc: "Accelerator Pedal Sensors 1 and 2 Disagree",  defaultByte: 0xc0, category: "TPS" },
+  { addr: 0x00fa2c, code: "P1273", desc: "Accelerator Pedal Sensors 1 and 3 Disagree",  defaultByte: 0xc0, category: "TPS" },
+  { addr: 0x00fa30, code: "P1272", desc: "Accelerator Pedal Sensors 2 and 3 Disagree",  defaultByte: 0xc0, category: "TPS" },
+  { addr: 0x00fa34, code: "P1275", desc: "Accelerator Pedal Sensor 1 Circuit",          defaultByte: 0xa0, category: "TPS" },
+  { addr: 0x00fa38, code: "P1280", desc: "Accelerator Pedal Sensor 2 Circuit",          defaultByte: 0xa0, category: "TPS" },
+  { addr: 0x00fa3c, code: "P1285", desc: "Accelerator Pedal Sensor 3 Circuit",          defaultByte: 0xa0, category: "TPS" },
   { addr: 0x00fa40, code: "P0606", desc: "PCM Processor Performance (2)",              defaultByte: 0xc0, category: "PCM" },
-  { addr: 0x00fa44, code: "P1290", desc: "Manufacturer Fueling (P1290)",               defaultByte: 0x60, category: "Fuel" },
-  { addr: 0x00fa48, code: "P1299", desc: "Manufacturer Fueling (P1299)",               defaultByte: 0x60, category: "Fuel" },
+  { addr: 0x00fa44, code: "P1290", desc: "Throttle Control: Forced Idle Mode",          defaultByte: 0x60, category: "TPS" },
+  { addr: 0x00fa48, code: "P1299", desc: "Throttle Control: Forced Engine Shutdown",    defaultByte: 0x60, category: "TPS" },
   { addr: 0x00fa4c, code: "P1125", desc: "Pedal Position System Performance",          defaultByte: 0x60, category: "TPS" },
-  { addr: 0x00fa50, code: "P1295", desc: "Manufacturer Fueling (P1295)",               defaultByte: 0x60, category: "Fuel" },
+  { addr: 0x00fa50, code: "P1295", desc: "Throttle Control: Power Management Mode",     defaultByte: 0x60, category: "TPS" },
   { addr: 0x00fa54, code: "P1120", desc: "TPS Sensor Range/Performance",               defaultByte: 0xa0, category: "TPS" },
   { addr: 0x00fa58, code: "P1220", desc: "TPS B Circuit",                              defaultByte: 0xa0, category: "TPS" },
   { addr: 0x00fa5c, code: "P1221", desc: "TPS A/B Correlation",                        defaultByte: 0xc0, category: "TPS" },

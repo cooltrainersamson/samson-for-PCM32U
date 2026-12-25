@@ -24,8 +24,8 @@ export function ReportTab({
           fontSize: 13,
         }}
       >
-        No report yet. Run a diagnostic in the Identify tab — the report will
-        appear here when the run finishes, whether it succeeds or fails.
+        No report yet. Every run with the ECU writes one, whether it finishes
+        or not.
       </div>
     );
   }
@@ -57,18 +57,18 @@ export function ReportTab({
       <div style={{ display: "flex", alignItems: "center", marginBottom: 16 }}>
         <div>
           <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>
-            Diagnostic report
+            Report of the last run
           </h2>
           <div style={{ color: C.textMed, fontSize: 12, marginTop: 2 }}>
             {name}
             {run.state.succeeded === true && (
               <span style={{ color: C.green, marginLeft: 10 }}>
-                ● run succeeded
+                ● run finished
               </span>
             )}
             {run.state.succeeded === false && (
               <span style={{ color: C.red, marginLeft: 10 }}>
-                ● run failed (report still valid)
+                ● run did not finish
               </span>
             )}
           </div>

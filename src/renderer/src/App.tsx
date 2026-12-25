@@ -1,48 +1,48 @@
 import { useEffect, useState, type JSX } from "react";
+import { PHASE_LABELS, type PhaseId } from "@shared/ipc/events";
+import { plural } from "@shared/text";
+import type { Edits } from "@shared/tune/tune";
+import { ui } from "./components/live";
 import { C, FONT_SANS } from "./tokens";
+import { CodesTab } from "./tabs/CodesTab";
 import { ConnectTab } from "./tabs/ConnectTab";
+import { FlashTab } from "./tabs/FlashTab";
 import { IdentifyTab } from "./tabs/IdentifyTab";
 import { ReportTab } from "./tabs/ReportTab";
-import { ComingSoonTab } from "./tabs/ComingSoonTab";
+import { TuneTab } from "./tabs/TuneTab";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { useRun } from "./useRun";
+import { useTune } from "./useTune";
 import { useUpdates } from "./useUpdates";
-import type { PortInfo } from "@shared/ipc/events";
 
-type TabId = "connect" | "identify" | "report" | "coming-soon";
+type TabId = "connect" | "identify" | "tune" | "codes" | "flash" | "report";
 
 const TABS: { id: TabId; label: string; hint: string }[] = [
-  { id: "connect", label: "Connect", hint: "Pick an adapter" },
-  { id: "identify", label: "Identify", hint: "Run the diagnostic" },
-  { id: "report", label: "Report", hint: "Review & save" },
-  { id: "coming-soon", label: "Coming Soon", hint: "Write features (disabled)" },
+  { id: "connect", label: "Connect", hint: "Test the cable" },
+  { id: "identify", label: "Read", hint: "Identify and back up" },
+  { id: "tune", label: "Tune", hint: "Edit calibration tables" },
+  { id: "codes", label: "Codes", hint: "Switch trouble codes" },
+  { id: "flash", label: "Flash", hint: "Write to the ECU" },
+  { id: "report", label: "Report", hint: "Review and save" },
 ];
 
 export function App(): JSX.Element {
   const [tab, setTab] = useState<TabId>("connect");
-  const [selectedPort, setSelectedPort] = useState<PortInfo | null>(null);
-  const [baudRate, setBaudRate] = useState(115200);
   const [version, setVersion] = useState<string>("");
+  const [prepared, setPrepared] = useState<Edits | null>(null);
   const run = useRun();
+  const tune = useTune();
   const updates = useUpdates();
+  const unfinished = run.state.results.session?.unfinished ?? false;
 
   useEffect(() => {
     void window.samson.getVersion().then(setVersion);
   }, []);
 
-  // Auto-advance to Identify when connect completes.
-  useEffect(() => {
-    if (run.state.phases.connect.status === "ok" && tab === "connect") {
-      setTab("identify");
-    }
-  }, [run.state.phases.connect.status, tab]);
-
-  // Auto-advance to Report when a run completes.
-  useEffect(() => {
-    if (run.state.succeeded !== null) {
-      setTab("report");
-    }
-  }, [run.state.succeeded]);
+  const openInTune = (path?: string): void => {
+    setTab("tune");
+    void tune.openDump(path);
+  };
 
   return (
     <div
@@ -57,26 +57,22 @@ export function App(): JSX.Element {
     >
       <TitleBar version={version} run={run.state} />
       <UpdateBanner state={updates.state} onInstall={updates.install} />
+      {unfinished && tab !== "flash" && (
+        <div role="alert" style={{ display: "flex", alignItems: "center", gap: 16, padding: "10px 24px", background: C.red, color: "#1a0005", fontSize: 14 }}>
+          <span style={{ flex: 1 }}>
+            <strong>The ECU’s calibration is not complete.</strong> Leave the key on and the battery connected.
+          </span>
+          <button style={{ ...ui.primary, background: "#1a0005", color: C.text }} onClick={() => setTab("flash")}>Finish it</button>
+        </div>
+      )}
       <TabStrip tabs={TABS} current={tab} onChange={setTab} />
       <div style={{ flex: 1, overflow: "hidden" }}>
-        {tab === "connect" && (
-          <ConnectTab
-            selectedPort={selectedPort}
-            onSelectPort={setSelectedPort}
-            baudRate={baudRate}
-            onChangeBaud={setBaudRate}
-            onContinue={() => setTab("identify")}
-          />
-        )}
-        {tab === "identify" && (
-          <IdentifyTab
-            selectedPort={selectedPort}
-            baudRate={baudRate}
-            run={run}
-          />
-        )}
+        {tab === "connect" && <ConnectTab run={run} onContinue={() => setTab("identify")} />}
+        {tab === "identify" && <IdentifyTab run={run} onOpen={openInTune} canOpenBackup={tune.dump !== null} />}
+        {tab === "tune" && <TuneTab tune={tune} cableBusy={run.state.active} />}
+        {tab === "codes" && <CodesTab tune={tune} onOpenDump={() => openInTune()} />}
+        {tab === "flash" && <FlashTab run={run} tune={tune} prepared={prepared} onPrepare={setPrepared} />}
         {tab === "report" && <ReportTab run={run} />}
-        {tab === "coming-soon" && <ComingSoonTab />}
       </div>
       <StatusBar run={run.state} currentPhase={run.currentPhase} />
     </div>
@@ -106,17 +102,11 @@ function TitleBar({
         Samson for PCM32U
       </span>
       <span style={{ color: C.textDim, marginLeft: 10, fontSize: 12 }}>
-        v{version || "0.0.1"} · read-only diagnostic tool
+        v{version || "0.0.1"}
       </span>
       <span style={{ flex: 1 }} />
       {run.active && (
-        <span style={{ color: C.tiffany, fontSize: 12 }}>● run in progress…</span>
-      )}
-      {run.succeeded === true && (
-        <span style={{ color: C.green, fontSize: 12 }}>● run complete</span>
-      )}
-      {run.succeeded === false && (
-        <span style={{ color: C.red, fontSize: 12 }}>● run failed</span>
+        <span style={{ color: C.tiffany, fontSize: 12 }}>● working with the ECU…</span>
       )}
     </div>
   );
@@ -184,7 +174,7 @@ function StatusBar({
   currentPhase,
 }: {
   run: ReturnType<typeof useRun>["state"];
-  currentPhase: string | null;
+  currentPhase: PhaseId | null;
 }): JSX.Element {
   return (
     <div
@@ -200,17 +190,17 @@ function StatusBar({
     >
       <span>
         {run.active
-          ? `Running: ${currentPhase ?? "…"}`
+          ? `Running: ${currentPhase ? PHASE_LABELS[currentPhase] : "…"}`
           : run.succeeded === true
             ? "Idle · last run succeeded"
             : run.succeeded === false
-              ? "Idle · last run failed (report still available)"
+              ? "Idle · last run did not finish (its report is in the Report tab)"
               : "Idle"}
       </span>
       <span style={{ flex: 1 }} />
       <span>
-        {run.wire.length} wire events · {run.warnings.length} warnings ·{" "}
-        {run.errors.length} errors
+        {plural(run.wire.length, "wire event")} · {plural(run.warnings.length, "warning")} ·{" "}
+        {plural(run.errors.length, "error")}
       </span>
     </div>
   );

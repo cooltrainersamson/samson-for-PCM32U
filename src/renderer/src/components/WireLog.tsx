@@ -44,7 +44,8 @@ export function WireLog({
             : e.direction === "rx"
               ? C.tiffany
               : C.textDim;
-        const stamp = new Date(e.ts).toISOString().slice(11, 23);
+        const at = new Date(e.ts);
+        const stamp = `${at.toLocaleTimeString("en-GB")}.${String(at.getMilliseconds()).padStart(3, "0")}`;
         return (
           <div key={i}>
             <span style={{ color: C.textDim }}>{stamp}</span>{" "}

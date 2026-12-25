@@ -1,16 +1,23 @@
 # Samson for PCM32U
 
-Open-source, **read-only** cross-platform diagnostic tool for the Delphi
-68332-based GM/Isuzu PCM32U ECU (2002–2004 Rodeo/Trooper/Axiom and GM
-siblings).
+Open-source tuning tool for the Delphi 68332-based PCM32U ECU in Isuzu and GM
+vehicles (2002–2004 Rodeo/Trooper/Axiom and siblings). It reads the ECU through
+the OBD-II port, edits its fuel and spark tables, and writes the result back.
 
-> **v0.1.0-alpha.2 is available for testing.** Download pre-built binaries for
-> macOS, Windows, and Linux from the
-> [Releases page](https://github.com/cooltrainersamson/samson-for-PCM32U/releases).
+> **Not released yet.** The builds on the
+> [Releases page](https://github.com/cooltrainersamson/samson-for-PCM32U/releases),
+> up to v0.1.0-alpha.5, are the earlier read-only ELM327 diagnostic. What is
+> described here has to be [built from source](#building-from-source), and that
+> needs an engine that is not in this repository yet.
+>
+> **It has not written to a car yet.** Its way of writing was used on one car from
+> the command line, and the app has been tested against a simulated ECU that runs
+> the real flash program. Until it has done the same on a car, have a bench
+> programmer within reach.
 
 ## Why this exists — right to repair
 
-Samson is a read-only diagnostic tool built to support **right to repair** for
+Samson is a diagnostic tool built to support **right to repair** for
 owners of a specific, aging fleet of vehicles. Modern vehicles embed
 technological protection measures that prevent owners from inspecting,
 diagnosing, or understanding the computers in cars they legally own. For the
@@ -24,11 +31,9 @@ platform — the Delphi PCM32U — by providing an open, auditable, cross-platfo
 diagnostic tool that owners can run on their own hardware, against their own
 vehicles, to understand their own property.
 
-The tool is **deliberately read-only**. It does not write flash, does not
-modify calibration values, does not toggle DTCs, and cannot alter ECU state
-in any way. Every destructive KWP2000 service is blocked by a hard-coded
-wire-boundary safety rail before a byte reaches the adapter. See the
-[Safety](#safety) section for the full list of blocked SIDs.
+Samson started out read-only. It can now also write a calibration to the ECU;
+[Safety](#safety) says how it keeps a write from leaving an ECU dead, and what it
+can't protect you from.
 
 ## Download
 
@@ -37,154 +42,194 @@ wire-boundary safety rail before a byte reaches the adapter. See the
 | **macOS (Apple Silicon)** | `Samson-for-PCM32U-*-arm64.dmg` | M1/M2/M3/M4. Right-click → Open on first launch. |
 | **macOS (Intel)** | `Samson-for-PCM32U-*.dmg` | (the one *without* `arm64`). Right-click → Open on first launch. |
 | **Windows** | `Samson-for-PCM32U-Setup-*.exe` | Click "More info" → "Run anyway" on SmartScreen. |
-| **Linux** | `Samson-for-PCM32U-*.AppImage` | `chmod +x` then run. See serial port note below. |
+| **Linux** | `Samson-for-PCM32U-*.AppImage` | `chmod +x` then run. If the serial port can't be opened: `sudo usermod -a -G dialout $USER`, then log out and back in. |
 
 Binaries are **unsigned** in this alpha. Your OS will warn you the first time
 you open the app — this is expected and safe to bypass.
 
 ## What it does
 
-Samson is a plug-and-play diagnostic tool. No vehicle selection screens, no
-VIN entry — just plug in your OBD-II adapter, click Start, and the tool
-figures out the rest automatically.
+1. **Connect** tests the cable, the ECU and the high speed that everything else needs.
+2. **Read** shows which ECU it is, saves all 1 MB of it (about 6 minutes) or backs
+   up only the 32 KB calibration (under a minute). Reading changes nothing.
+3. **Tune** edits the calibration tables of a saved read.
+4. **Codes** switches trouble codes off, for example after a manual swap.
+5. **Flash** writes the tune to the ECU, or puts an earlier calibration back.
+6. **Report** has the steps and the wire log of the last run, to save or share.
 
-1. **Connect** to the ECU over any ELM327-compatible USB OBD-II adapter on J1850 VPW.
-2. **Read the broadcast code** directly from the ECU's flash memory to identify the vehicle (e.g. DNYY = 2002 Rodeo Sport 3.2L AT).
-3. **Unlock** the ECU using the matched algorithm. No manual algo selection needed.
-4. **Scan flash memory** to locate and characterize DTC enable tables and calibration table offsets — the headline feature. Known DTCs are checked against expected values; unknown bit-7 clusters are surfaced as candidates for the project owner to catalogue.
-5. **Full flash dump** (optional, extremely slow — hardware bus speed limitation). Reads the entire flash 4 bytes at a time over J1850 VPW.
-6. **Generate a Markdown report** with full wire traffic log, save it locally.
+### Tune
 
-Every step streams live narration to the UI so you can see exactly what the
-tool is doing on the wire in real time.
+Open a read and Samson shows what it found: the car the ECU was made for, whether the read
+is good, and where every table is. A damaged read is explained: half of it missing because a
+pin had no contact, blank parts, or a checksum that doesn't match.
 
-### How the unlock works
+Then select cells and type a value, or use Add, Change by %, Interpolate and Smooth.
+Copy and paste works with spreadsheets. Your dump is never changed: a `.tune` file
+holds only your edits, not the ECU's firmware.
 
-The ECU doesn't transmit which algorithm to use. Instead, Samson reads the
-ECU's 4-letter **broadcast code** from flash (via Mode 0x23) and looks it up
-in a table derived from TIS2000's `DllSecurity.dll`. This is the same
-mechanism GM's own Service Programming System uses — we just do it
-automatically instead of requiring a manual vehicle selection.
+| | Tables |
+| --- | --- |
+| **Fuel** | MAF sensor curve and correction, airflow and manifold pressure models, open-loop mixture |
+| **Full throttle** | mixture, and the throttle, delay and RPM at which it starts |
+| **Spark** | main and idle timing, with their coolant and intake air corrections |
+| **Limits** | rev limiter while driving and standing still, speed limiter |
+| **Idle** | target speed by coolant temperature: in gear, with extra load, in Park or Neutral |
+| **Injectors** | flow, and the corrections for battery voltage and short pulses |
 
-| Broadcast | Vehicle | Algo | Table | Status |
-| --- | --- | --- | --- | --- |
-| DNYY | 2002 Rodeo Sport 3.2L AT | 0x31 | 1 | Confirmed live |
-| DLYW | 2002 Trooper 3.5L AT | 0x31 | 1 | Presumed |
-| DNBN | 2002 Trooper 3.5L AT (alt) | 0x31 | 1 | Presumed |
-| DSPX | 2003 Frontera 3.5L MT | 0x31 | 1 | Presumed |
+Samson has no list of calibrations. It recognizes the code in your ECU that uses each
+table, reads the address from it, and checks the table's size and scales. So it doesn't matter
+where a calibration keeps them. What can't be proven in your ECU is not shown, and you see why.
 
-If your ECU has a broadcast code not in this table, the tool surfaces it as
-an unknown candidate in the report. **That's exactly the data we need** — send
-the report so we can extend the table for everyone.
+All 26 were found in every good read so far: eight calibrations from 2001 to 2003 for the
+Rodeo, Rodeo Sport, Trooper and Axiom, 3.2 and 3.5 liters, automatic and manual. No good read
+from another year was available. The damaged one of a 2000 Rodeo has the software version of
+the 2001 ones. If yours has a version that Samson hasn't seen before, it says so.
 
-## What it does NOT do
+Not covered: cranking and after-start fuel, the fuel cut when coasting, knock control and the
+transmission.
 
-* ❌ **No flash writing.** No tuning. No DTC toggling. No kernel uploads.
-* ❌ **No destructive operations of any kind.** A hard safety rail in the code blocks every KWP2000 service that could modify ECU state (Mode 0x34, 0x36, 0x37, 0x3D, etc.) before it reaches the wire.
-* ❌ No telemetry, no cloud sync, no auto-upload.
-* ❌ No data leaves your computer unless you choose to share the report file.
+The limits on each table only catch typing mistakes. They are **not** safe-tune
+limits.
 
-This tool is deliberately scoped to **read-only** operations. The worst case
-is a failed read that you can retry — never a brick.
+**Build tuned files** makes files for other tools: a full 1 MB image for a bench
+programmer and a 32 KB file for a cable flasher.
+
+### Codes
+
+The list comes out of the ECU's own software. Only these can be switched off:
+
+* the 22 automatic-transmission codes that Isuzu's own manual-transmission
+  calibration has off,
+* cruise control switches and the traction control message.
+
+The ECU's checks on itself, throttle and pedal protection, and engine and emissions
+monitoring stay on.
+
+### Flash
+
+The ECU gets every table and code as Samson shows it. Anything Samson doesn't show
+stays as it is in the ECU at that moment, so what another tool put in survives.
+
+Writing takes two steps:
+
+1. **Prepare.** Samson backs up the calibration in the ECU, copies the new one to a
+   spare part of the ECU's flash and has the ECU check it. What the ECU runs on is not
+   touched, and you can still cancel.
+2. **Write.** The ECU copies it over the calibration it runs on, checks it and
+   restarts. This takes a few seconds.
+
+The backup, the calibration that was written and a report are saved next to your dump.
 
 ## Supported hardware
 
-* **Adapters:** Any ELM327-compatible USB serial adapter with a J1850 VPW-capable chipset — OBDLink SX, Vgate iCar, Veepeak, generic ELM327 v1.5+ clones on FTDI/CH340/CP210x silicon.
-* **Vehicles:** 2002–2004 Isuzu Rodeo / Rodeo Sport / Trooper / Axiom, Frontera, and GM siblings that use the J1850 VPW bus and the Delphi PCM32U ECU.
-* **Platforms:** Windows 10/11, macOS (Intel & Apple Silicon), Linux x86_64.
-
-If your vehicle uses CAN instead of J1850 VPW, this tool will not work.
+* **Cable:** TOPDON RLink X3. Support for the OBDX Pro is planned. ELM327 adapters are
+  no longer used.
+* **Computer:** a Mac with Apple silicon. The cable driver has not been tried on
+  Windows, Linux or Intel Macs.
+* **Vehicles:** 2002–2004 Isuzu Rodeo / Rodeo Sport / Trooper / Axiom, Frontera, and
+  GM siblings that use the J1850 VPW bus and the Delphi PCM32U ECU. If your vehicle
+  uses CAN instead of J1850 VPW, this tool will not work.
 
 ## Quick start
 
-1. Plug your OBD-II adapter into the vehicle and your computer.
-2. Turn the key to **RUN** (do **not** start the engine).
-3. Open Samson, pick the serial port, click **Continue**.
-4. Click **Start run** in the Identify tab.
-5. Watch the phases light up as the tool talks to your ECU.
-6. When it finishes, go to the **Report** tab and click **Save as…**
+1. Plug the X3 into the vehicle and your computer. Key on, engine **off**.
+2. **Connect:** click **Test cable**.
+3. **Read:** click **Read ECU…**. This read is your way back, so keep a copy somewhere
+   else. Samson won't flash an ECU without a good full read of it.
+4. Click **Open it in Tune** and make your edits.
+5. **Flash:** connect a battery charger, click **Prepare the flash**, read what it says,
+   then **Write to the ECU**.
+6. Key off for ten seconds, then start the engine.
+
+To go back, choose **Put a calibration back…** in Flash and pick the
+`.before.sa3.bin` file.
+
+## Safety
+
+What Samson does to keep a write from leaving the ECU dead:
+
+* It won't flash without a full read of the same ECU that passes the ECU's own
+  checksum. It compares ID, serial, VIN and software.
+* The new calibration goes to a spare sector first. Only after the ECU has verified it
+  there can it be written.
+* It refuses to erase or write anything but the calibration and the spare sector. The
+  program it runs in the ECU also refuses to erase the boot sector and the ECU's code.
+* If a write is cut off, the ECU keeps running Samson's flash program and is not
+  restarted. **Finish the write** picks it up again, even after the app or the cable
+  was restarted.
+* It keeps the computer awake and warns before you quit.
+
+What it can't protect you from:
+
+* **Losing power during the few seconds of the write.** An ECU that starts on half a
+  calibration goes silent and needs a bench programmer.
+* **A bad tune.** Samson checks that a calibration is intact, not that it is good for
+  your engine.
+
+## Privacy
+
+* No telemetry, no cloud sync, no auto-upload.
+* Reports show only the last digits of the VIN and serial, and leave out file paths and
+  the codes that unlock the ECU. Nothing leaves your computer unless you share it.
 
 ## How to help
 
-If you run the diagnostic, **please email the saved `.md` report** to
-**cooltrainersamson@gmail.com**. Include:
-
-* Vehicle year, make, model
-* Last 6 digits of the VIN (optional)
-* Any modifications already done (intake, exhaust, MT swap, etc.)
-
-**Unknown broadcasts and unknown DTC candidates** in your report are the most
-valuable data — that's what extends the compatibility table for everyone.
-
-The tool does not collect PII automatically. Always review the report before
-sharing.
-
-## Serial port access (Linux)
-
-On Linux, your user may not have permission to open serial devices. Fix:
-
-```
-sudo usermod -a -G dialout $USER
-```
-
-Then **log out and back in** (or reboot). The app will show a clear error
-message if this step is needed.
+Reports from ECUs other than the ones named above are the most useful. Email the saved
+`.md` report to **cooltrainersamson@gmail.com**, with the vehicle's year, make and model
+and any modifications (intake, exhaust, MT swap, etc.). Look through it before you
+share it.
 
 ## Building from source
 
 ```
 npm install
-npm test            # 47 unit + integration tests
-npm run typecheck   # TypeScript strict check
-npm run dev         # launch in dev mode with hot reload
-npm run build       # production build (out/)
-npm run dist:mac    # .dmg for macOS
-npm run dist:win    # .exe installer for Windows
-npm run dist:linux  # .AppImage for Linux
+npm test             # unit tests
+npm run typecheck    # TypeScript strict check
+npm run dev          # launch in dev mode with hot reload
+npm run dev:sim      # the same, with a simulated ECU instead of a car
+npm run build        # production build (out/)
+npm run build:engine # package the engine, and check that it is complete
+npm run dist:mac     # .dmg for macOS, with the engine inside
 ```
 
-Requires Node 22+ and npm 10+.
+Requires Node 22+ and npm 10+. The work with dumps and the ECU is done by a Python
+engine, which the app starts from the folder `../rodeoecu`. For the cable it needs
+libusb and two packages:
+
+```
+brew install libusb
+python3 -m pip install pyusb numpy
+```
+
+Set `PCM_TUNER_CORE` or `PCM_TUNER_PYTHON` to use another folder or Python.
+
+The simulated ECU runs the real flash program on an emulated processor, so you can try
+everything, flashing included. It also needs `python3 -m pip install unicorn`.
 
 ## Architecture
 
 ```
 src/
-  main/           Electron main process (IPC, serial, orchestrator)
+  main/           Electron main process: windows, files, runs the engine
   preload/        contextBridge (typed window.samson API)
-  renderer/       React 19 UI (tabs, live step log, wire traffic)
+  renderer/       React 19 UI, one file per tab
   shared/
-    seedkey/      TIS2000 seed-key engine (256×2 algo tables from DllSecurity.dll)
-    pcm32u/       Broadcast→algo mapping, DTC database, known vehicle profiles
-    elm327/       ELM327 driver, frame parser, NRC table, safety rail
-    kwp/          KWP2000 client (ping, unlock, RMBA)
-    scanner/      Table-hunting heuristics + broadcast/DTC finders
-    report/       Markdown report generator
-    mock-ecu/     In-memory PCM32U simulator for testing
-    transport/    Serial + mock transport abstraction
-    ipc/          Event protocol types
-    orchestrator  Run coordinator with broadcast-driven algo selection
+    ipc/          What the app and the engine say to each other
+    tune/         Tune edits, undo, copy and paste, tune files
+    pcm32u/       Names of the trouble codes
+
+../rodeoecu/pcm_tuner/      the engine
+  bridge.py       Commands in, events out, reports
+  image.py        Dumps: identify, check, build
+  tabledefs.py    The calibration tables, and how each is verified
+  dtc.py          The ECU's list of trouble codes
+  live.py         Sessions with the ECU: read, flash, recover
+  sim.py          The simulated cable and ECU for the tests
 ```
 
-47 tests cover the seed-key engine, ELM327 protocol, scanner heuristics,
-report generation, orchestrator flow, and the destructive-SID safety rail.
-
-## Safety
-
-The tool includes a **hard wire-boundary safety rail** that categorically
-refuses to transmit any KWP2000 service that could modify ECU state:
-
-| Blocked SID | Service | Why |
-| --- | --- | --- |
-| 0x2E | WriteDataByIdentifier | Writes calibration values |
-| 0x31 | StartRoutineByLocalIdentifier | Can trigger flash erase |
-| 0x34 | RequestDownload | Opens a flash write session |
-| 0x36 | TransferData | Uploads kernels / writes flash |
-| 0x37 | RequestTransferExit | Finalizes a write session |
-| 0x3B | WriteDataByCommonIdentifier | Writes common data |
-| 0x3D | WriteMemoryByAddress | Arbitrary memory write |
-
-If any code path ever constructs one of these requests — even through a bug —
-`DestructiveSidBlockedError` fires before a single byte reaches the adapter.
+The rest of `shared/` (`elm327`, `kwp`, `scanner`, `seedkey`, `transport`,
+`mock-ecu`, `report`, `orchestrator`) is the earlier ELM327 diagnostic. The app no
+longer uses it; the scripts in `scripts/` do.
 
 ## Trademarks and affiliation
 

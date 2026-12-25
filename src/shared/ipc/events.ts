@@ -16,17 +16,32 @@ export type PhaseId =
   | "broadcast"
   | "dtc"
   | "dump"
-  | "report";
+  | "report"
+  // tuner phases (Python engine, converted from the read-only diagnostic set)
+  | "identify"
+  | "backup"
+  | "locate"
+  | "edit"
+  | "stage"
+  | "commit"
+  | "verify";
 
 export const PHASE_LABELS: Record<PhaseId, string> = {
-  connect: "Connecting to adapter",
-  init: "Initializing ELM327",
+  connect: "Connecting",
+  init: "Loading the flash program",
   ping: "Pinging ECU",
-  unlock: "Unlocking ECU (seed-key)",
+  unlock: "Unlocking",
   broadcast: "Reading broadcast code",
-  dtc: "Scanning DTC & calibration tables",
-  dump: "Full flash dump",
+  dtc: "Scanning DTCs",
+  dump: "Reading the ECU",
   report: "Generating report",
+  identify: "Identifying",
+  backup: "Backing up the calibration",
+  locate: "Locating calibration tables",
+  edit: "Building tuned image",
+  stage: "Copying to the spare sector",
+  commit: "Writing the calibration",
+  verify: "Checking the ECU",
 };
 
 export type RunEvent =
@@ -86,7 +101,7 @@ export type RunEvent =
       value: unknown;
       ts: number;
     }
-  /** Terminal event: the run has ended (success or not). */
+  /** A run with the ECU has ended, successfully or not, and this is its report. The `ack` follows. */
   | {
       type: "done";
       success: boolean;
@@ -94,7 +109,91 @@ export type RunEvent =
       suggestedFilename: string;
       userSummary: import("../report/summary").UserSummary | null;
       ts: number;
+    }
+  /** A command has finished. */
+  | {
+      type: "ack";
+      id: number | string | null;
+      ok: boolean;
+      ts: number;
     };
+
+/**
+ * A command sent TO the persistent Python engine worker (stdin, JSON-lines).
+ * The worker replies with a stream of RunEvents and a terminal `ack`.
+ */
+export interface Command {
+  readonly id?: number | string;
+  readonly cmd:
+    | "ping"
+    | "probe-cable"
+    | "identify"
+    | "dump"
+    | "backup"
+    | "locate"
+    | "build-image"
+    | "flash-stage"
+    | "flash-commit"
+    | "recover"
+    | "readback"
+    | "disconnect"
+    | "abort";
+  readonly args?: Record<string, unknown>;
+}
+
+/** Result "session": whether the cable is in use, and what the ECU is waiting for. */
+export interface SessionState {
+  readonly busy: boolean;
+  /** Its calibration is incomplete. It must keep power and must not restart until that is fixed. */
+  readonly unfinished: boolean;
+  /** A new calibration is in the spare sector, verified, waiting to be written. */
+  readonly staged: boolean;
+}
+
+/** Result "ecu". */
+export interface EcuInfo {
+  readonly name: string;
+  readonly ecu_id: string | null;
+  readonly cal_text: string | null;
+  /** What its calibration was made for, such as "2001 Isuzu Rodeo, automatic". */
+  readonly vehicle: string | null;
+  readonly serial: string | null;
+  readonly vin: string | null;
+  readonly battery: number | null;
+}
+
+/** Result "staged": what is ready to be written. */
+export interface Staged {
+  readonly crc: string;
+  readonly changed_bytes: number;
+  /** The file being put back, or null for a tune. */
+  readonly restoring: string | null;
+  readonly name: string;
+  readonly battery: number | null;
+  readonly folder: string;
+  readonly backup: string;
+  readonly file: string;
+  /** Bytes in the ECU that are not in the dump and that Samson doesn't show. They stay. */
+  readonly kept_bytes: number;
+  /** Cells nobody edited that differ in the ECU. They go back to what the Tune tab shows. */
+  readonly reset_cells: number;
+  readonly reset_in: readonly string[];
+}
+
+/** Result "flashed". */
+export interface Flashed {
+  readonly crc: string | null;
+  readonly restarted: boolean;
+  readonly name: string;
+}
+
+/** Results "dump_saved" and "backup_saved". */
+export interface SavedFile {
+  readonly path: string;
+  readonly file: string;
+  readonly checksum_ok: boolean;
+  readonly name: string;
+}
 
 export interface RunOptions {
   readonly portPath: string;
