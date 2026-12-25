@@ -1,0 +1,700 @@
+"""Tests of the OBD adapters on a serial port: an OBDLink and an ELM327, simulated as their manuals describe them, with
+a simulated ECU. No hardware, no reads of real ECUs and no flash program but Samson's own.
+
+The rule that matters most: over such an adapter nothing that could change the flash is ever sent.
+"""
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import os
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+from pcm_tuner import bridge, image, live
+from tests import made_up_ecu
+from tests.test_flash_program import OwnProgram
+
+CAN = all(importlib.util.find_spec(m) for m in ("usb", "serial", "numpy", "unicorn"))
+if CAN:
+    import serial
+
+    from pcm_tuner import serial_adapter, sim, transport
+
+ECU = made_up_ecu.build()
+WHO = image.identity(ECU)
+TESTER, FACTORY = b"\x8c\xfe\xf0", b"\x6c\x10\xf0"
+EDIT = dict(table="spark_main", row=20, col=5, value=30.5)
+
+
+def may_change_flash(message: bytes) -> bool:
+    """Erase, copy, the question that has to come before either, and data for an address in flash."""
+    body = message[3:]
+    return body[:2] in (b"\x3d\x01", b"\x3d\x05", b"\x3d\x07") or body[:1] == b"\x36" and int.from_bytes(body[4:7], "big") < 0xFF8000
+
+
+@unittest.skipUnless(CAN, "needs pyusb, pyserial, numpy and unicorn")
+class AdapterCase(unittest.TestCase):
+    def setUp(self):
+        out = contextlib.redirect_stdout(io.StringIO())
+        out.__enter__()
+        self.addCleanup(out.__exit__, None, None, None)
+        self.addCleanup(setattr, live.Session, "reads_battery", True)
+
+    def plug(self, adapter: str | None, flash: bytes = ECU, **options):
+        """A simulated ECU with this adapter on it, or an X3."""
+        plugged = sim.plugged_in(flash, adapter=adapter, **options)
+        ecu = plugged.__enter__()
+        self.addCleanup(plugged.__exit__, None, None, None)
+        self.named(ecu.cable)
+        return ecu
+
+    def quickly(self):
+        """While this is active every look at the clock takes 0.05 s, and waiting for nothing takes no time."""
+        clock = [0.0]
+
+        def monotonic():
+            clock[0] += 0.05
+            return clock[0]
+        return mock.patch.object(serial_adapter.time, "monotonic", monotonic)
+
+    def swap(self, ecu, adapter: str | None):
+        """Pull the cable out of the ECU and put another one in."""
+        ecu.cable = sim.SerialPort(ecu, adapter) if adapter else sim.Cable(ecu)
+        self.named(ecu.cable)
+        return ecu.cable
+
+    @staticmethod
+    def named(cable):
+        """An ELM327 that says what it is, as those with Bluetooth do. Most with a USB plug don't: see WhichPort."""
+        if getattr(cable, "kind", None) == "elm327":
+            cable.info.product = "OBDII"
+
+
+class TheAdapter(AdapterCase):
+    """Talking to the adapter itself."""
+
+    def open(self, port) -> "serial_adapter.Adapter":
+        return serial_adapter.Adapter(port.info.device).open()
+
+    def test_what_it_is(self):
+        for kind, name, long in (("elm327", "ELM327 v1.5", False), ("obdlink", "OBDLink EX", True)):
+            adapter = self.open(self.plug(kind).cable)
+            self.assertEqual((adapter.name, adapter.long_messages), (name, long))
+            self.assertEqual(adapter.millivolts(), 12600)
+
+    def test_an_obdlink_that_only_says_which_chip_it_has(self):
+        port = self.plug("obdlink").cable
+        port.model = "?"
+        self.assertEqual(self.open(port).name, "OBDLink with STN2230 v5.6.5")
+
+    def test_every_speed(self):
+        port = self.plug("elm327").cable
+        for speed in (115200, 38400, 9600, 230400, 57600):
+            port.speed = speed
+            port._power_on()
+            with self.quickly():
+                self.assertEqual(self.open(port).line.baudrate, speed)
+
+    def test_something_else_on_that_port(self):
+        port = self.plug("elm327").cable
+        port.speed = 4800                                   # so it never says anything
+        with self.quickly(), self.assertRaisesRegex(OSError, "nothing there answers like an OBD adapter"):
+            self.open(port)
+        port.speed, port.banner, port.unknown = 115200, "ok T:21.4 /0.0", ("AT",)      # a 3D printer, say
+        with self.quickly(), self.assertRaisesRegex(OSError, "nothing there answers like an OBD adapter"):
+            self.open(port)
+
+    def test_something_that_never_stops_talking(self):
+        port = self.plug("elm327").cable                    # a GPS receiver, say
+        port.read = lambda size=1: b"$GPGGA,\r\n"[:size]
+        with self.quickly(), self.assertRaisesRegex(OSError, "nothing there answers like an OBD adapter"):
+            self.open(port)
+
+    def test_copies_that_do_not_know_every_command(self):
+        """Many clones lack some. Everything Samson can do without has to be optional."""
+        for unknown in ("ATS0", "ATL0", "ATAL", "ATAT0", "ATM0", "ATTP", "ATRA", "ATSR", "ATR0", "ATST", "ATRV"):
+            ecu = self.plug("elm327")
+            ecu.cable.unknown = (unknown, "ATRA") if unknown == "ATSR" else (unknown,)
+            with self.subTest(unknown):
+                cable = transport.open_cable()
+                for _ in range(2):
+                    cable.tp()
+                    self.assertEqual(cable.req(b"\x6c\xfe\xf0\x28\x00")[:2], b"\x68\x00")
+                    self.assertEqual(cable.req(FACTORY + b"\x3c\x14")[:6], b"\x7c\x14" + WHO.ecu_id.encode())
+                self.assertEqual(int.from_bytes(cable.sess.keepalive_ping(), "little"), 0 if unknown == "ATRV" else 12600)
+
+    def test_an_adapter_without_this_bus(self):
+        port = self.plug("obdlink").cable                   # an OBDLink CX, for one, only has CAN
+        port.unknown = ("ATTP", "ATSP")
+        with self.assertRaisesRegex(OSError, "the OBDLink EX can't do J1850 VPW"):
+            self.open(port)
+
+    def test_its_own_settings_are_left_alone(self):
+        """"Set protocol" would change what the adapter starts with from then on. "Try protocol" does not."""
+        port = self.plug("elm327").cable
+        self.open(port)
+        self.assertIn("ATTP2", port.commands)
+        self.assertFalse([c for c in port.commands if c.startswith("ATSP") or c == "ATM1"])
+
+    def test_no_empty_line_is_ever_sent(self):
+        """To an adapter that means: send the last message once more."""
+        port = self.plug("obdlink").cable
+        adapter, written = self.open(port), []
+        write = port.write
+        port.write = lambda data: (written.append(data), write(data))[1]
+        adapter.late = True
+        for message in (FACTORY + b"\x3c\x14", TESTER + b"\x3f", FACTORY + b"\x3c\x16"):
+            adapter.spoke = 0
+            adapter.send(message)
+        self.assertGreater(len(written), 5)
+        self.assertFalse([w for w in written if w.strip(b" ") == b"\r"])
+
+    def test_messages_are_told_from_everything_else(self):
+        text = "\n".join(("NO DATA", "6CF0107D0012AB", "6C F0 10 60 12", "BUS ERROR", "6CF0107D0012 <DATA ERROR", "ABCD", "6CF0107D001", "?", "12.6V",
+                          "6CF0107D0012AB<DATA ERROR", "STOPPED", ""))
+        self.assertEqual(serial_adapter.Adapter.messages(text), [bytes.fromhex("6CF0107D0012AB"), bytes.fromhex("6CF0106012")])
+
+    def test_what_a_real_obdlink_said(self):
+        """An OBDLink EX in April 2026, talking to an ECU: a restart, two refusals, an unlocked ECU, a download that is
+        allowed, a program that ran and gave control back, and no answer."""
+        port = self.plug("obdlink").cable
+        adapter = self.open(port)
+        for printed, messages in (("6C F1 10 60 72 \r\r>", ["6cf1106072"]), ("6C F1 10 7F 20 11 36 \r\r>", ["6cf1107f201136"]),
+                                  ("6C F1 10 7F 14 FF FF 12 C4 \r\r>", ["6cf1107f14ffff12c4"]), ("6C F1 10 67 02 34 21 \r\r>", ["6cf11067023421"]),
+                                  ("6C F1 10 74 00 44 74 \r\r>", ["6cf11074004474"]), ("NO DATA\r\r>", []), ("STOPPED\r\r>", []),
+                                  ("6C F1 10 7D 00 00 90 \r6C F1 10 76 80 73 A7 \r\r>", ["6cf1107d000090", "6cf110768073a7"])):
+            with mock.patch.object(port, "write", lambda _data: port.output.extend(printed.encode())):
+                found = adapter.messages(adapter.ask("20"))
+            self.assertEqual([m.hex() for m in found], messages)
+            self.assertTrue(all(transport.j1850_crc(m[:-1]) == m[-1] for m in found), "a message ends with its check byte")
+
+    def test_how_many_answers_are_waited_for(self):
+        """If the adapter waited for one that never comes, the ECU would hear nothing in the meantime."""
+        port = self.plug("obdlink").cable
+        adapter = self.open(port)
+        for message, command, answers, wait in (
+                ("6c10f03c14", "3C141", "ATR1", "64"), ("6cfef02800", "2800", "ATR1", "64"), ("8cfef03f", "3F", "ATR0", "64"),
+                ("6c10f035000200008000", "350002000080001", "ATR1", "FF"),
+                ("6d10f0368000000000", "368000000000", "ATR0", "64"), ("6cfef0a1", "A1", "ATR0", "64")):
+            adapter.spoke = 0
+            adapter.send(bytes.fromhex(message))
+            self.assertEqual(port.commands[-1], command)
+            self.assertEqual((adapter.settings["ATR"], adapter.settings["ATST"], adapter.settings["ATSH"]),
+                             (answers[-1], wait, message[:6].upper()))
+
+    def test_a_copy_that_does_not_take_the_number_of_answers(self):
+        ecu = self.plug("elm327")
+        request = ecu.cable._request
+        ecu.cable._request = lambda text: "?" if len(text) % 2 else request(text)
+        cable = transport.open_cable()
+        for _ in range(2):
+            self.assertEqual(cable.req(FACTORY + b"\x3c\x14")[:6], b"\x7c\x14" + WHO.ecu_id.encode())
+        self.assertEqual([c for c in ecu.cable.commands if c.startswith("3C")], ["3C141", "3C14", "3C14"])
+
+    def test_the_ecu_hears_from_us_often_enough_and_no_more(self):
+        ecu, now = self.plug("obdlink"), [100.0]
+        cable = transport.open_cable()
+        with mock.patch.object(serial_adapter.time, "monotonic", lambda: now[0]):
+            cable.req(FACTORY + b"\x3c\x14")
+            for passed, sent in ((0.1, 0), (0.2, 0), (0.2, 1), (0.1, 1), (0.4, 2)):
+                now[0] += passed
+                cable.tp()
+                self.assertEqual(ecu.log.count(TESTER + b"\x3f"), sent)
+
+    def test_it_does_not_get_ready_again(self):
+        """It may still be busy with the bus. The next character only ends that, so it must not be part of a command."""
+        ecu = self.plug("obdlink")
+        cable = transport.open_cable()
+        ecu.cable.on_send = lambda _msg: setattr(ecu.cable, "asleep", True)
+        with self.quickly():
+            self.assertIsNone(cable.req(FACTORY + b"\x3c\x14"))
+            ecu.cable.on_send = None
+            self.assertEqual(cable.req(FACTORY + b"\x3c\x14")[:6], b"\x7c\x14" + WHO.ecu_id.encode())
+        self.assertEqual(cable.adapter.settings["ATSH"], "6C10F0")
+
+    def test_the_header_is_never_the_one_of_another_message(self):
+        ecu = self.plug("elm327")
+        cable = transport.open_cable()
+        cable.req(FACTORY + b"\x3c\x14")
+        ecu.cable.unknown, ecu.log[:] = ("ATSH",), []
+        self.assertIsNone(cable.req(b"\x6c\xfe\xf0\x28\x00"))
+        self.assertEqual(ecu.log, [])
+        ecu.cable.unknown = ()
+        cable.req(FACTORY + b"\x3c\x16")                    # after that nobody knows which header it has
+        self.assertEqual(ecu.cable.commands[-2:], ["ATSH6C10F0", "3C161"])
+
+    def test_an_old_answer_is_not_taken_for_a_new_one(self):
+        self.plug("obdlink")
+        cable = transport.open_cable()
+        cable._raw(cable.ch.build_write_msgs(b"\x6c\xfe\xf0\x20"))          # the ECU answers 60, and nobody asks for it
+        self.assertEqual(cable.req(FACTORY + b"\x3c\x14")[:2], b"\x7c\x14")
+
+    def test_no_message_is_longer_than_the_adapter_can_send(self):
+        ecu = self.plug("elm327")
+        cable = transport.open_cable()
+        self.assertIsNone(cable._raw(cable.ch.build_write_msgs(FACTORY + bytes(9))))
+        self.assertEqual(ecu.log, [])
+        self.assertIsNotNone(cable._raw(cable.ch.build_write_msgs(FACTORY + b"\x34" + bytes(7))))
+
+    def test_there_is_no_other_bus_speed(self):
+        self.plug("obdlink")
+        cable = transport.open_cable()
+        self.assertIsNone(cable._raw(cable.ch.build_data_rate_switch(41600)))
+        self.assertIsNotNone(cable._raw(cable.ch.build_connect(10400)))
+        self.assertFalse(cable.fast)
+
+
+class WhichPort(AdapterCase):
+    """Finding the adapter, and leaving everything else on this computer alone."""
+
+    def ports(self, *found):
+        """(device, vendor, name) of each port there is. Returns the list of those that get opened."""
+        self.opened: list[str] = []
+        infos = [types.SimpleNamespace(device=d, vid=v, product=n, manufacturer=None, description=n or "n/a") for d, v, n in found]
+        ecu = self.plug("elm327")
+
+        def open_port(port, baud, **options):
+            self.opened.append(port)
+            ecu.cable.info.device = port
+            return ecu.cable.opened(port, baud, **options)
+        for patch in (mock.patch.object(serial.tools.list_ports, "comports", lambda: infos), mock.patch.object(serial, "Serial", open_port)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return ecu
+
+    def test_an_adapter_that_says_what_it_is(self):
+        self.ports(("/dev/cu.usbserial-1", 0x1A86, "USB Serial"), ("/dev/cu.usbserial-2", 0x0403, "OBDLink EX"), ("/dev/cu.debug-console", None, None))
+        self.assertEqual(transport.open_cable().port, "/dev/cu.usbserial-2")
+        self.assertEqual(self.opened, ["/dev/cu.usbserial-2"])
+
+    def test_names_that_adapters_have_over_bluetooth(self):
+        for name in ("/dev/cu.OBDII", "/dev/cu.OBDLinkMX", "/dev/cu.V-LINK", "/dev/cu.ELM327-SPP", "/dev/cu.VEEPEAK"):
+            with self.subTest(name):
+                self.ports(("/dev/cu.Bluetooth-Incoming-Port", None, None), ("/dev/cu.Headphones", None, None), (name, None, None))
+                self.assertEqual(transport.open_cable().port, name)
+                self.assertEqual(self.opened, [name])
+
+    def test_nothing_is_opened_if_it_could_be_something_else(self):
+        """Opening the port of a 3D printer restarts it, and many have the chip of a cheap adapter. Only the user knows."""
+        for found in ([("/dev/cu.usbserial-7", 0x1A86, "USB Serial")],
+                      [("/dev/cu.usbserial-7", 0x1A86, "USB Serial"), ("/dev/cu.usbserial-8", 0x1A86, "USB Serial")],
+                      [("/dev/cu.usbmodem1", 0x2341, "Arduino Uno"), ("/dev/cu.Headphones", None, None)], []):
+            with self.subTest(found):
+                self.ports(*found)
+                with self.assertRaises(RuntimeError):
+                    transport.open_cable()
+                self.assertEqual(self.opened, [])
+                self.assertEqual([(p["port"], p["likely"]) for p in live.serial_ports()], [(p[0], False) for p in found])
+
+    def test_the_most_probable_one_is_offered_first(self):
+        self.ports(("/dev/cu.Headphones", None, None), ("/dev/cu.usbserial-7", 0x1A86, "USB Serial"))
+        self.assertEqual([p["port"] for p in live.serial_ports()], ["/dev/cu.usbserial-7", "/dev/cu.Headphones"])
+
+    def test_the_one_the_user_names(self):
+        self.ports(("/dev/cu.usbserial-7", 0x1A86, "USB Serial"), ("/dev/cu.usbserial-8", 0x1A86, "USB Serial"))
+        self.assertEqual(transport.open_cable("/dev/cu.usbserial-8").port, "/dev/cu.usbserial-8")
+        self.assertEqual(self.opened, ["/dev/cu.usbserial-8"])
+
+    def test_the_x3_comes_first(self):
+        self.ports(("/dev/cu.OBDII", None, None))
+        self.plug(None)
+        with mock.patch.object(serial, "Serial", side_effect=AssertionError("it opened a serial port")):
+            self.assertIsInstance(transport.open_cable(), transport.X3Cable)
+
+
+class Commands(AdapterCase):
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.dump = os.path.join(self.dir, "ecu.bin")
+        with open(self.dump, "wb") as f:
+            f.write(ECU)
+        self.events: list[dict] = []
+
+        def emit(event):
+            self.events.append(event)
+            if bridge.EM.run is not None:
+                bridge.EM.run.append(event | {"ts": 0})
+        self.addCleanup(setattr, bridge.EM, "emit", bridge.EM.emit)
+        bridge.EM.emit = emit
+        for name, value in (("SESSION", None), ("PORT", None), ("CHOSEN", None), ("UNFINISHED", False)):
+            self.addCleanup(setattr, bridge, name, value)
+
+    def do(self, cmd: str, **args):
+        """({key: value} of its results, its error event or None)"""
+        self.events.clear()
+        ok = bridge.COMMANDS[cmd](1, args)
+        error = next((e for e in self.events if e["type"] == "error"), None)
+        self.assertEqual(ok, error is None, error)
+        return {e["key"]: e["value"] for e in self.events if e["type"] == "result"}, error
+
+    def report(self) -> str:
+        return next(e for e in self.events if e["type"] == "done")["reportMarkdown"]
+
+    def everything_that_writes(self):
+        """Each command with which a user could get something written, and its arguments."""
+        yield "flash-stage", dict(path=self.dump, edits=[EDIT])
+        yield "flash-stage", dict(path=self.dump, image=self.dump)
+        yield "flash-commit", dict(crc="0x00000000")
+        yield "recover", {}
+        yield "recover", dict(image=self.dump)
+
+    def assertUntouched(self, ecu, flash: bytes = ECU):
+        self.assertEqual(bytes(ecu.flash), flash)
+        self.assertEqual(ecu.erased, [])
+        self.assertEqual([m.hex(" ") for m in ecu.log if may_change_flash(m)], [])
+
+
+class AnElm327(Commands):
+    """And an OBDLink, with a flash program that is only known to work at the high bus speed."""
+
+    adapters = ("elm327", "obdlink")
+
+    def setUp(self):
+        super().setUp()
+        for name, value in (("PROGRAM", "flash-program/only-at-high-speed.bin"), ("PROVEN", {live.LOADER: live.PROVEN[live.LOADER]})):
+            patch = mock.patch.object(live, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_the_cable_test_says_what_it_is_good_for(self):
+        for kind, name in zip(self.adapters, ("ELM327 v1.5", "OBDLink EX")):
+            ecu = self.plug(kind)
+            got = self.do("probe-cable")[0]["cable_capability"]
+            self.assertEqual((got["tier"], got["cable"], got["battery"]), ("VPW_1X", name, 12.6))
+            self.assertEqual(got["cant_read"]["message"], f"the {name} can only identify an ECU" if kind == "elm327" else
+                             f"this copy of Samson can only identify an ECU over the {name}")
+            self.assertEqual(got["cant_write"]["message"], f"Samson does not flash over the {name}")
+            self.assertEqual({m[3] for m in ecu.log}, {0x28, 0x20})
+
+    def test_the_key_is_off(self):
+        for kind in self.adapters:
+            self.plug(kind, key_on=False)
+            self.assertEqual(self.do("probe-cable")[0]["cable_capability"]["tier"], "NONE")
+            _, error = self.do("identify")
+            self.assertEqual(error["message"], "the ECU does not answer")
+            self.assertIn("After a write that was cut off, leave the battery connected", error["fix"])
+            self.assertEqual("Some copies of the ELM327" in error["why"], kind == "elm327")
+
+    def test_identify(self):
+        for kind in self.adapters:
+            ecu = self.plug(kind)
+            who = self.do("identify")[0]["ecu"]
+            self.assertEqual((who["name"], who["vin"], who["serial"], who["vehicle"]), (WHO.name, WHO.vin, WHO.serial, WHO.vehicle))
+            self.assertTrue(who["told"])
+            self.assertEqual({m[3] for m in ecu.log}, {0x28, 0x3C, 0x20}, "nothing is unlocked or loaded")
+            self.assertLessEqual(max(len(m) for m in ecu.log), 3 + 8)
+            self.assertIsNone(ecu.kernel)
+
+    def test_identify_when_some_answers_are_lost(self):
+        ecu, lost = self.plug("elm327"), set()
+
+        def reply(msg):
+            if msg[3] == 0x7C and msg[4] not in lost:
+                lost.add(msg[4])
+                return None if msg[4] % 2 else msg[:-2] + bytes([msg[-2] ^ 1]) + msg[-1:]       # lost, or damaged
+            return msg
+        ecu.cable.on_reply = reply
+        self.assertEqual(self.do("identify")[0]["ecu"]["name"], WHO.name)
+        self.assertEqual(len(lost), len(image.TOLD))
+
+    def test_an_ecu_that_does_not_know_the_question(self):
+        ecu = self.plug("elm327")
+        with mock.patch.object(sim.Ecu, "_told", lambda *_: b""):
+            _, error = self.do("identify")
+        self.assertEqual(error["message"], "the ECU did not say who it is")
+        self.assertUntouched(ecu)
+
+    def test_nothing_else_even_asks_the_ecu(self):
+        for kind in self.adapters:
+            ecu = self.plug(kind)
+            for cmd, args in (("dump", dict(path=os.path.join(self.dir, "new.bin"))), ("backup", dict(path=os.path.join(self.dir, "new.bin"))),
+                              ("readback", dict(path=self.dump)), *self.everything_that_writes()):
+                _, error = self.do(cmd, **args)
+                self.assertIsNotNone(error, cmd)
+                self.assertEqual(ecu.log, [], cmd)
+            self.assertEqual(os.listdir(self.dir), ["ecu.bin"])
+            self.assertUntouched(ecu)
+
+    def test_the_report_can_be_shared(self):
+        vin, number, flash = b"1VEHICLENOBODY007", b"9QRTXYZWVJ", bytearray(ECU)
+        page = next(p for p in (0x4000, 0x6000) if ECU[p:p + 2] == b"\x80\x80")
+        flash[page + 0x4A:page + 0x54], flash[page + 0x56:page + 0x67] = number, vin
+        for kind in self.adapters:
+            ecu, damaged = self.plug(kind, bytes(flash)), set()
+
+            def reply(msg):                                 # each answer arrives damaged the first time
+                if msg in damaged:
+                    return msg
+                damaged.add(msg)
+                return msg[:-1] + bytes([msg[-1] ^ 1])
+            ecu.cable.on_reply = reply
+            who = self.do("identify")[0]["ecu"]
+            self.assertEqual((who["vin"], who["serial"]), (vin.decode(), number.decode()))
+            text = self.report() + "".join(e["payload"] for e in self.events if e["type"] == "wire")
+            for secret in (vin, number):
+                self.assertNotIn(secret.decode(), text)
+                for i in range(len(secret) - 2):
+                    self.assertNotIn(secret[i:i + 3].hex(" "), text)
+                    self.assertNotIn(secret[i:i + 3].hex(), text.lower())
+            self.assertIn("7c 01 (left out)", text)
+            self.assertIn("6CF0107C01…<DATA ERROR", text)
+            self.assertIn("adapter: ", text)
+            self.assertNotIn("000000000001", text)          # the port's name has the adapter's serial number in it
+
+
+class AnObdlink(OwnProgram, Commands):
+    """With Samson's own flash program."""
+
+    def test_read_the_whole_ecu(self):
+        ecu = self.plug("obdlink")
+        self.assertIsNone(self.do("probe-cable")[0]["cable_capability"]["cant_read"])
+        path = os.path.join(self.dir, "read.bin")
+        got, _ = self.do("dump", path=path)
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), ECU)
+        self.assertEqual((got["dump_saved"]["checksum_ok"], got["ecu"]["told"]), (True, False))
+        self.assertIsNone(ecu.kernel)
+        self.assertEqual({int.from_bytes(m[5:7], "big") for m in ecu.log if m[3] == 0x35}, {512})
+        self.assertUntouched(ecu)
+        report = self.report()                              # which adapter it was matters most when somebody sends one in
+        self.assertIn("| Cable | OBDLink EX |", report)
+        self.assertRegex(report, r"(?s)adapter: OBDLink EX r2\.1.*6c fe f0 28 00.*\d+ lines left out.*6c fe f0 20")
+        self.assertLess(report.count("\n"), 3100)
+
+    def test_back_up_and_compare(self):
+        ecu, path = self.plug("obdlink"), os.path.join(self.dir, "sa3.bin")
+        self.do("backup", path=path)
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), ECU[0x8000:0x10000])
+        self.assertTrue(self.do("readback", path=path)[0]["readback"]["same"])
+        self.assertUntouched(ecu)
+
+    def test_it_never_flashes(self):
+        ecu = self.plug("obdlink")
+        for cmd, args in self.everything_that_writes():
+            _, error = self.do(cmd, **args)
+            self.assertIn(error["message"], ("Samson does not flash over the OBDLink EX", "nothing is ready to write"), cmd)
+            self.assertEqual(ecu.log, [], cmd)
+        self.assertUntouched(ecu)
+
+    def test_not_even_if_somebody_calls_the_functions_that_do(self):
+        ecu = self.plug("obdlink")
+        with live.Session(bridge.EM) as s:
+            for write in (lambda: s.stage(ECU[0x8000:0x10000], ECU), lambda: s.stage(ECU[0x8000:0x10000], None)):
+                with self.assertRaisesRegex(image.Problem, "Samson does not flash over the OBDLink EX"):
+                    write()
+            s.staged = ecu.flash[0xE0000:0xE8000]            # as if it had been prepared
+            with self.assertRaisesRegex(image.Problem, "Samson does not flash over the OBDLink EX"):
+                s.commit()
+        self.assertUntouched(ecu)
+
+    def test_the_ecu_itself_would_refuse(self):
+        """The flash program does not erase or write before it was asked for the flash chip, and over an adapter it
+        never is. So messages that nobody sends would not do anything either."""
+        ecu = self.plug("obdlink")
+        with live.Session(bridge.EM) as s:
+            from mode_download import build_transfer_data
+            for message in ("6c10f03d050e0000", "6c10f03d070080000e0000008000", "6c10f03d05008000",
+                            build_transfer_data(0x8000, b"\0\0", safe=False).hex(), build_transfer_data(0xE0000, b"\0\0", safe=False).hex()):
+                r = s.K.k_req(s.t, bytes.fromhex(message))
+                self.assertEqual(r[3] if r else 0x7F, 0x7F, message)
+        self.assertEqual((bytes(ecu.flash), ecu.erased), (ECU, []))
+
+    def test_the_line_is_bad(self):
+        import random
+        dice, ecu = random.Random(5), self.plug("obdlink")
+        with live.Session(bridge.EM) as s:
+            def reply(msg):
+                roll = dice.random()
+                return None if roll < 0.05 else msg[:20] + bytes([msg[20] ^ 4]) + msg[21:] if roll < 0.1 and len(msg) > 30 else msg
+            ecu.cable.on_reply = reply
+            self.assertEqual(s.read(0x8000, 0x30000), ECU[0x8000:0x30000])
+
+    def test_an_adapter_with_a_smaller_limit(self):
+        for longest, piece in ((300, 256), (150, 128), (80, 64)):
+            ecu = self.plug("obdlink")
+            ecu.cable.longest_answer = longest
+            with live.Session(bridge.EM) as s:
+                self.assertEqual(s.read(0x8000, 0x10000), ECU[0x8000:0x10000])
+                self.assertEqual(s.piece, piece)
+
+    def test_unplugged_while_reading(self):
+        ecu = self.plug("obdlink")
+        ecu.cable.on_send = lambda msg: setattr(ecu.cable, "unplugged", msg[3] == 0x35 and msg[7:10] == b"\x01\x00\x00")
+        _, error = self.do("backup", path=os.path.join(self.dir, "sa3.bin"))
+        self.assertEqual(error["message"], "the ECU stopped answering")
+        self.assertNotIn("000000000001", self.report())
+        ecu.cable.unplugged, ecu.cable.on_send = False, None
+        self.assertIsNotNone(ecu.kernel)
+        got, _ = self.do("identify")                        # the flash program still runs, and is picked up again
+        self.assertEqual((got["ecu"]["name"], got["session"]["unfinished"]), (WHO.name, False))
+        self.assertIsNone(ecu.kernel)
+        self.assertUntouched(ecu)
+
+    def test_the_x3_picks_up_what_an_adapter_left_behind(self):
+        """The ECU is at the normal speed then. It is read like that, but it has to restart before it is flashed."""
+        ecu = self.plug("obdlink")
+        s = live.Session(bridge.EM)
+        s.open()
+        s.t.close()                                         # the app went away without a word
+        self.swap(ecu, None)
+        _, error = self.do("flash-stage", path=self.dump, edits=[EDIT])
+        self.assertEqual(error["message"], "the ECU is still at the normal bus speed")
+        self.assertIsNone(ecu.kernel)
+        self.assertEqual((bytes(ecu.flash), ecu.erased), (ECU, []))
+        got, _ = self.do("flash-stage", path=self.dump, edits=[EDIT])
+        self.assertEqual((ecu.baud, ecu.erased), (41600, [0xE0000]))
+        self.do("flash-commit", crc=got["staged"]["crc"])
+        self.assertIsNone(ecu.kernel)
+        self.assertNotEqual(ecu.flash[0x8000:0x10000], ECU[0x8000:0x10000])
+
+    def cut_off(self, ecu) -> dict:
+        """The X3 is flashing, and the write does not get finished."""
+        got, _ = self.do("flash-stage", path=self.dump, edits=[EDIT])
+        ecu.fail_programs_at = 0xF000
+        self.assertEqual(self.do("flash-commit", crc=got["staged"]["crc"])[1]["message"], "the write is not finished")
+        ecu.fail_programs_at = None
+        return got["staged"]
+
+    def test_an_unfinished_write_waits_for_the_x3(self):
+        ecu = self.plug(None)
+        staged = self.cut_off(ecu)
+        for adapter in ("obdlink", "elm327"):
+            self.swap(ecu, adapter)
+            flash, log = bytes(ecu.flash), len(ecu.log)
+            got, error = self.do("recover")
+            self.assertEqual(error["message"].split(" the ")[0], "Samson does not flash over")
+            self.assertIn("leave the key on and the battery connected", error["fix"])
+            self.assertEqual(got["session"], {"busy": False, "unfinished": True, "staged": False})
+            got, error = self.do("identify")
+            self.assertEqual(error["fix"], "leave the key on and the battery connected. Plug in the TOPDON X3, then choose Finish the write")
+            self.assertTrue(got["session"]["unfinished"])
+            self.assertEqual((bytes(ecu.flash), len(ecu.log)), (flash, log))
+            self.assertIsNotNone(ecu.kernel)
+        self.swap(ecu, None)
+        got, _ = self.do("recover")
+        self.assertEqual((got["flashed"]["crc"], got["flashed"]["restarted"]), (staged["crc"], True))
+        self.assertFalse(got["session"]["unfinished"])
+        self.assertIsNone(ecu.kernel)
+
+    def test_a_read_that_was_cut_off_is_no_alarm(self):
+        """Nothing is ever written at the normal speed, so an ECU that was left there needs no X3 and no warning."""
+        ecu = self.plug("obdlink")
+        s = live.Session(bridge.EM)
+        s.open()
+        s.t.close()                                         # the app went away without a word
+        ecu.cable.on_reply = lambda msg: None if msg[3] == 0x36 else msg        # and now the line is so bad that no block gets through
+        got, error = self.do("identify")
+        self.assertEqual((error["message"], got["session"]["unfinished"]), ("the ECU stopped answering", False))
+        self.assertNotIn("disconnect", f"{error['why']} {error['fix']}")
+        ecu.cable.on_reply = None
+        self.assertEqual(self.do("identify")[0]["ecu"]["name"], WHO.name)
+        self.assertIsNone(ecu.kernel)
+
+    def test_a_write_is_finished_at_normal_speed_if_the_ecu_only_answers_there(self):
+        """With the X3. High speed is there, but this ECU can't restart to get to it."""
+        ecu = self.plug(None)
+        staged = self.cut_off(ecu)
+        ecu.baud = 10400
+        got, _ = self.do("recover")
+        self.assertEqual(got["flashed"]["crc"], staged["crc"])
+        self.assertIsNone(ecu.kernel)
+
+    def test_a_lost_connection_is_looked_for_at_the_speed_it_had(self):
+        """In the middle of a write, the ECU gets no message at a speed it is not listening to."""
+        ecu = self.plug(None)
+        self.do("flash-stage", path=self.dump, edits=[EDIT])
+        asked, receive = [], ecu.receive
+        ecu.receive = lambda msg, baud: (asked.append((msg[3:5].hex(), baud)), receive(msg, baud))
+        self.assertTrue(bridge.SESSION._reconnect())
+        self.assertEqual(asked, [("3d00", 41600)])
+        self.assertTrue(bridge.SESSION.at_high_speed)
+        ecu.key_on = False
+        self.assertFalse(bridge.SESSION._reconnect())
+        self.assertTrue(bridge.SESSION.at_high_speed, "it still is, as far as anybody knows")
+        self.assertEqual({baud for _, baud in asked}, {41600})
+
+    def test_a_session_keeps_to_its_cable(self):
+        ecu = self.plug(None)
+        self.do("flash-stage", path=self.dump, edits=[EDIT])
+        self.swap(ecu, "obdlink")
+        with mock.patch.object(serial, "Serial", side_effect=AssertionError("it changed to another cable")):
+            self.assertFalse(bridge.SESSION._reconnect())
+
+    def test_stop(self):
+        ecu, stop = self.plug("obdlink"), []
+        ecu.cable.on_send = lambda msg: msg[3] == 0x35 and len(stop) < 40 and stop.append(1)
+        with self.assertRaises(live.Cancelled):
+            with live.Session(bridge.EM, lambda: len(stop) == 40) as s:
+                s.read_all()
+        self.assertIsNone(ecu.kernel)
+
+    def test_an_elm327_still_only_identifies(self):
+        ecu = self.plug("elm327")
+        got = self.do("probe-cable")[0]["cable_capability"]
+        self.assertIn("an OBDLink SX, EX, LX or MX+", got["cant_read"]["fix"])
+        self.assertTrue(self.do("identify")[0]["ecu"]["told"])
+        self.assertIsNotNone(self.do("dump", path=os.path.join(self.dir, "new.bin"))[1])
+        self.assertUntouched(ecu)
+
+
+class TheX3(Commands):
+    def test_without_a_flash_program_it_can_identify_too(self):
+        ecu = self.plug(None)
+        gone = "flash-program/not-there.bin"
+        with mock.patch.object(live, "PROGRAM", gone), mock.patch.object(live, "PROVEN", {gone: ""}):
+            got, _ = self.do("identify")
+            self.assertEqual((got["ecu"]["name"], got["ecu"]["vin"], got["ecu"]["told"]), (WHO.name, WHO.vin, True))
+            self.assertEqual({m[3] for m in ecu.log}, {0x28, 0x3C, 0x20})
+            self.assertEqual(self.do("probe-cable")[0]["cable_capability"]["tier"], "VPW_4X")
+
+    def test_the_user_names_a_port(self):
+        """And everything after that uses it too. Samson asks only once, but a cable that it knows comes first."""
+        ecu = self.plug("elm327")
+        ecu.cable.info.product = "FT232R USB UART"          # nothing says that this is an adapter
+        got, error = self.do("probe-cable")
+        self.assertEqual((error["message"], got["ports"]), ("no cable found", [{"port": ecu.cable.info.device, "name": "FT232R USB UART", "likely": False}]))
+        self.assertEqual(self.do("identify")[1]["message"], "no cable found")
+        self.assertEqual(self.do("probe-cable", port=ecu.cable.info.device)[0]["cable_capability"]["cable"], "ELM327 v1.5")
+        elm327, x3 = ecu.cable, sim.Cable(ecu)
+        for _ in range(2):
+            self.assertEqual(self.do("identify")[0]["ecu"]["cable"], "ELM327 v1.5")
+            self.assertEqual(self.do("probe-cable")[0]["cable_capability"]["cable"], "ELM327 v1.5")
+            elm327.unplugged = True                         # taken to the car, say
+            got, error = self.do("probe-cable")
+            self.assertEqual((error["message"], got["ports"]), ("no cable found", []))
+            elm327.unplugged = False
+            self.assertEqual(self.do("probe-cable")[0]["cable_capability"]["cable"], "ELM327 v1.5")
+            ecu.cable = x3
+            self.assertEqual(self.do("probe-cable")[0]["cable_capability"]["cable"], "TOPDON X3")
+            self.assertEqual(self.do("identify")[0]["ecu"]["cable"], "TOPDON X3")
+            ecu.cable = elm327
+            self.assertEqual(self.do("probe-cable")[0]["cable_capability"]["cable"], "ELM327 v1.5")
+
+    def test_an_adapter_that_is_plugged_in_at_the_last_moment(self):
+        ecu = self.plug(None)
+        elm327 = sim.SerialPort(ecu, "elm327")
+
+        def look_for_an_x3(**_ids):
+            ecu.cable = elm327
+        with mock.patch("usb.core.find", look_for_an_x3):
+            got, error = self.do("probe-cable")
+        self.assertEqual((error["message"], [p["port"] for p in got["ports"]]), ("no cable found", [elm327.info.device]))
+
+    def test_a_port_that_does_not_work(self):
+        self.plug("elm327")
+        _, error = self.do("probe-cable", port="/dev/cu.usbserial-999999999999")
+        self.assertEqual(error["message"], "the OBD adapter does not work")
+        self.assertIn("could not open port /dev/cu.usbserial-…", error["why"])
+        self.assertNotIn("999999", self.report())
+
+
+if __name__ == "__main__":
+    unittest.main()

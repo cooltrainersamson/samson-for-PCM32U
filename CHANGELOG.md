@@ -6,6 +6,10 @@ Samson is now a tuning tool. The read-only ELM327 diagnostic is replaced by a
 Python engine that works over the TOPDON X3.
 
 - **Read:** identify the ECU, read all of it or back up its calibration.
+- **Other cables:** an OBDLink or an ELM327 adapter can identify the ECU, and an OBDLink can read it
+  if Samson has its own flash program, which is still on trial. Samson never flashes over them: that
+  needs the high bus speed. So far this has only been tested with simulated adapters.
+- Identifying doesn't need the flash program any more. Without it, Samson asks the ECU's own software.
 - **Tune:** edit 26 tables for fuel, full throttle, spark, limits, idle and injectors. Each is
   recognized by the code in your ECU that uses it, so they are found wherever a calibration
   keeps them, also in one Samson has never seen.
@@ -15,6 +19,11 @@ Python engine that works over the TOPDON X3.
   traction control codes.
 - **Flash:** write a tune in two steps, put an earlier calibration back, and finish a
   write that was cut off.
+- The engine is now in this repository, in `engine/`, so Samson can be built from source.
+  The program that runs inside the ECU is not: it is based on PCM Hammer's, whose license
+  doesn't allow passing it on. A copy without it can't read or write an ECU, and says so.
+- Samson has a flash program of its own now, which may be passed on. No real ECU has run it
+  yet, so it is used only on request: see `engine/flash-program/`.
 - P1271 to P1299 were named after transmission solenoids and fueling. They are the
   accelerator pedal and throttle checks, and now say so.
 

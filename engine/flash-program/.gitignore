@@ -1,0 +1,4 @@
+# The flash program based on PCM Hammer's may not be passed on. See README.md. Samson's own may.
+*.bin
+!stage1.bin
+!samson_flash.bin

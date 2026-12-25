@@ -3,6 +3,7 @@ import { autoUpdater } from "electron-updater";
 import { join, resolve } from "node:path";
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { homedir, platform as osPlatform, release, arch } from "node:os";
 import type {
@@ -32,9 +33,25 @@ let ecu = AT_REST;
 let writing = false; // the final copy is under way
 let awake: number | null = null;
 
+/**
+ * A write that was cut off outlives this app: the ECU waits for the rest of its calibration as long as it has power.
+ * This file remembers it through a crash or a restart, until the engine has seen a whole calibration.
+ */
+const unfinishedMark = (): string =>
+  join(app.getPath("userData"), process.env["PCM_TUNER_ENGINE"] ? "unfinished-write-simulated" : "unfinished-write");
+function remember(unfinished: boolean): void {
+  try {
+    if (unfinished) writeFileSync(unfinishedMark(), `${new Date().toISOString()}\n`);
+    else rmSync(unfinishedMark(), { force: true });
+  } catch {
+    // The warning on the screen does not depend on it.
+  }
+}
+
 /** The computer must not go to sleep while the ECU depends on it. */
 function setEcu(next: SessionState): void {
   ecu = next;
+  remember(next.unfinished);
   const inUse = next.busy || next.unfinished;
   if (inUse && awake === null) awake = powerSaveBlocker.start("prevent-app-suspension");
   if (!inUse && awake !== null) {
@@ -48,7 +65,7 @@ function pickPython(): string {
   const wanted = process.env["PCM_TUNER_PYTHON"];
   if (wanted) return wanted;
   const hasDriver = (py: string): boolean =>
-    spawnSync(py, ["-c", "import usb, numpy"], { timeout: 10_000 }).status === 0;
+    spawnSync(py, ["-c", "import usb, serial, numpy"], { timeout: 10_000 }).status === 0;
   return ["python3", "/usr/local/bin/python3", "/opt/homebrew/bin/python3"].find(hasDriver) ?? "python3";
 }
 
@@ -73,7 +90,10 @@ class PythonBridge {
   }
 
   private forward(ev: RunEvent): void {
-    if (ev.type === "phase" && ev.phase === "commit") writing = ev.status === "running";
+    if (ev.type === "phase" && ev.phase === "commit") {
+      writing = ev.status === "running";
+      if (writing) remember(true); // from here on it may be cut off without a word
+    }
     if (ev.type === "result" && ev.key === "session") setEcu(ev.value as SessionState);
     mainWindow?.webContents.send("samson:event", ev);
   }
@@ -86,27 +106,28 @@ class PythonBridge {
     if (this.child) return this.child;
     // PROD (packaged): spawn the self-contained engine binary shipped as an
     // extraResource (resources/engine/) — no system Python needed.
-    // DEV: run `python3 -m pcm_tuner.bridge` from the sibling rodeoecu core.
+    // DEV: run `python3 -m pcm_tuner.bridge` in engine/.
     const engineName =
       process.platform === "win32" ? "pcm-tuner-engine.exe" : "pcm-tuner-engine";
     const bundled =
       process.env["PCM_TUNER_ENGINE"] ??
       (app.isPackaged ? join(process.resourcesPath, "engine", engineName) : "");
 
+    const told = { PYTHONUNBUFFERED: "1", SAMSON_UNFINISHED: ecu.unfinished ? "1" : "" };
     let child: ChildProcessWithoutNullStreams;
     if (bundled) {
       child = spawn(bundled, [], {
-        env: { ...process.env, PYTHONUNBUFFERED: "1" },
+        env: { ...process.env, ...told },
       });
     } else {
       const py = pickPython();
       const core =
-        process.env["PCM_TUNER_CORE"] ?? resolve(app.getAppPath(), "..", "rodeoecu");
+        process.env["PCM_TUNER_CORE"] ?? resolve(app.getAppPath(), "engine");
       child = spawn(py, ["-m", "pcm_tuner.bridge"], {
         cwd: core,
         env: {
           ...process.env,
-          PYTHONUNBUFFERED: "1",
+          ...told,
           DYLD_LIBRARY_PATH:
             process.env["DYLD_LIBRARY_PATH"] ?? "/opt/homebrew/opt/libusb/lib",
         },
@@ -456,9 +477,9 @@ function configureAutoUpdater(): void {
     });
   });
 
-  // Skip the check entirely in dev (no `out/` build, the autoUpdater
-  // would just throw "Application is not packaged.").
-  if (app.isPackaged) {
+  // Only a copy from an installer knows where its updates are. One from source or `npm run pack`
+  // doesn't, and shouldn't get any: an update would take the flash program out of the latter.
+  if (app.isPackaged && existsSync(join(process.resourcesPath, "app-update.yml"))) {
     // Defer 3s so the renderer finishes mounting and can receive the
     // events. Failure here is non-fatal — the app still works offline.
     setTimeout(() => {
@@ -473,6 +494,7 @@ function configureAutoUpdater(): void {
 }
 
 app.whenReady().then(() => {
+  if (existsSync(unfinishedMark())) setEcu({ ...AT_REST, unfinished: true });
   registerIpc();
   createWindow();
   if (app.isPackaged) bridge.warmUp();

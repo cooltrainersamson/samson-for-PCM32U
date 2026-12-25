@@ -12,6 +12,7 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:engine": "cd engine && ${PYTHON:-python3} -W ignore -m unittest discover -t . -s tests",
     "typecheck": "tsc --noEmit",
     "probe:rmba": "jiti scripts/probe-rmba.ts",
     "probe:rmba-size": "jiti scripts/probe-rmba-size.ts",
@@ -19,11 +20,11 @@
     "catalog:dtcs": "jiti scripts/catalog-dtcs.ts",
     "probe:dtc-status": "jiti scripts/probe-dtc-status.ts",
     "dev": "unset ELECTRON_RUN_AS_NODE && electron-vite dev",
-    "dev:sim": "PCM_TUNER_ENGINE=\"$PWD/../rodeoecu/simulated-ecu.sh\" npm run dev",
+    "dev:sim": "PCM_TUNER_ENGINE=\"$PWD/engine/simulated-ecu.sh\" npm run dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
-    "build:engine": "../rodeoecu/build-engine.sh",
-    "pack": "npm run build:engine && electron-vite build && electron-builder --dir",
+    "build:engine": "engine/build.sh",
+    "pack": "npm run build:engine -- --own-use && electron-vite build && electron-builder --dir",
     "dist:mac": "npm run build:engine && electron-vite build && electron-builder --mac",
     "dist:win": "npm run build:engine && electron-vite build && electron-builder --win",
     "dist:linux": "npm run build:engine && electron-vite build && electron-builder --linux",
@@ -42,7 +43,7 @@
     ],
     "extraResources": [
       {
-        "from": "../rodeoecu/dist/pcm-tuner-engine",
+        "from": "engine/dist/pcm-tuner-engine",
         "to": "engine/pcm-tuner-engine"
       }
     ],

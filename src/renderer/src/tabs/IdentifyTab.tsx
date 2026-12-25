@@ -1,12 +1,14 @@
 // Reading the ECU: who it is, all of it, or just the calibration. Nothing here writes to it.
 import type { JSX, ReactNode } from "react";
 import type { PhaseId } from "@shared/ipc/events";
-import { Battery, Facts, LiveLayout, LiveSteps, Problems, ui } from "../components/live";
+import { Battery, CantReachEcu, Facts, LiveLayout, LiveSteps, Problems, ui } from "../components/live";
 import { C, FONT_MONO } from "../tokens";
-import type { Run } from "../useRun";
+import { reasonAgainst, type Run } from "../useRun";
 
 type Read = "identify" | "dump" | "backup";
 const START: readonly PhaseId[] = ["connect", "unlock", "init", "identify"];
+/** Without the flash program the ECU's own software is asked. Nothing is unlocked or loaded for that. */
+const JUST_ASK: readonly PhaseId[] = ["connect", "identify"];
 
 export function IdentifyTab({ run, onOpen, canOpenBackup }: {
   run: Run;
@@ -17,6 +19,8 @@ export function IdentifyTab({ run, onOpen, canOpenBackup }: {
   const { active, command, results } = run.state;
   const mine = command === "identify" || command === "dump" || command === "backup";
   const { ecu, dump_saved: dump, backup_saved: backup } = results;
+  const unable = reasonAgainst("cant_read", results) !== null;
+  const slow = !unable && results.cable_capability?.tier === "VPW_1X";
 
   const read = async (what: Read): Promise<void> => {
     if (what === "identify") return void (await run.runCommand({ cmd: what }));
@@ -30,7 +34,13 @@ export function IdentifyTab({ run, onOpen, canOpenBackup }: {
         <div style={{ fontWeight: 700, fontSize: 14 }}>{title}</div>
         <div style={{ fontSize: 13, color: C.textMed, marginTop: 2, lineHeight: 1.5 }}>{text}</div>
       </div>
-      <button style={primary ? ui.primary : ui.secondary} disabled={active} onClick={() => void read(what)}>{label}</button>
+      <button
+        style={primary ? ui.primary : ui.secondary}
+        disabled={active || (unable && what !== "identify")}
+        onClick={() => void read(what)}
+      >
+        {label}
+      </button>
     </div>
   );
 
@@ -42,11 +52,12 @@ export function IdentifyTab({ run, onOpen, canOpenBackup }: {
       </p>
       {active && mine ? (
         <>
-          <LiveSteps state={run.state} phases={command === "identify" ? START : [...START, command]} />
+          <LiveSteps state={run.state} phases={command === "identify" ? (unable ? JUST_ASK : START) : [...START, command]} />
           <button style={ui.secondary} onClick={() => void run.cancel()}>Stop</button>
         </>
       ) : (
         <>
+          <CantReachEcu what="cant_read" results={results} />
           {mine && <Problems state={run.state} />}
           {dump && (
             <Saved file={dump.file} ok={dump.checksum_ok} action={<button style={ui.primary} onClick={() => onOpen(dump.path)}>Open it in Tune</button>}>
@@ -66,18 +77,24 @@ export function IdentifyTab({ run, onOpen, canOpenBackup }: {
             <div style={ui.card}>
               <Facts
                 rows={[
-                  ["ECU", <strong>{ecu.name}</strong>],
+                  [ecu.told ? "Calibration" : "ECU", <strong>{ecu.name}</strong>],
                   ecu.vehicle !== null && ["Made for", ecu.vehicle],
                   ecu.serial !== null && ["Serial", ecu.serial],
                   ecu.vin !== null && ["VIN", ecu.vin],
                   ["Battery", <Battery volts={ecu.battery} />],
                 ]}
               />
+              {ecu.told && (
+                <p style={{ margin: "12px 0 0", fontSize: 13, color: C.textMed, lineHeight: 1.6 }}>
+                  This is what the ECU says about itself. The four letters on its label can be different from its
+                  calibration’s.
+                </p>
+              )}
             </div>
           )}
-          {choice("dump", "Read the whole ECU", "Read ECU…", !dump, "All 1,024 KB, about 6 minutes. Samson needs one good full read of an ECU before it will flash it.")}
-          {choice("backup", "Back up the calibration", "Back up…", false, "The 32 KB that a tune changes, in under a minute.")}
-          {choice("identify", "Identify", "Identify", false, "Which ECU this is and which calibration it runs.")}
+          {choice("dump", "Read the whole ECU", "Read ECU…", !dump && !unable, `All 1,024 KB, about ${slow ? "18 minutes over this adapter" : "6 minutes"}. Samson needs one good full read of an ECU before it will flash it.`)}
+          {choice("backup", "Back up the calibration", "Back up…", false, `The 32 KB that a tune changes, in ${slow ? "about two minutes" : "under a minute"}.`)}
+          {choice("identify", "Identify", "Identify", unable, "Which ECU this is and which calibration it runs.")}
         </>
       )}
     </LiveLayout>

@@ -22,3 +22,19 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install numpy pyserial pyusb unicorn
+      # What needs reads of real ECUs or the flash program is skipped: neither can be in here.
+      - run: python -W ignore -m unittest discover -t . -s tests
+        working-directory: engine

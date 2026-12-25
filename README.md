@@ -7,8 +7,16 @@ the OBD-II port, edits its fuel and spark tables, and writes the result back.
 > **Not released yet.** The builds on the
 > [Releases page](https://github.com/cooltrainersamson/samson-for-PCM32U/releases),
 > up to v0.1.0-alpha.5, are the earlier read-only ELM327 diagnostic. What is
-> described here has to be [built from source](#building-from-source), and that
-> needs an engine that is not in this repository yet.
+> described here has to be [built from source](#building-from-source).
+>
+> **What you build doesn't read or write an ECU by itself yet.** That takes a small
+> program that runs inside the ECU. The one that has written a car is based on PCM
+> Hammer's, whose license doesn't allow passing it on, so it is not included.
+> [Samson's own](engine/flash-program/README.md) is, but no real ECU has run it yet.
+> Samson only uses it if you ask for it, and the first ECU should be a spare one on
+> the bench. Without it you can test the cable, identify the ECU, tune a dump that
+> another tool made, switch trouble codes, and build files for a bench programmer or
+> another cable tool.
 >
 > **It has not written to a car yet.** Its way of writing was used on one car from
 > the command line, and the app has been tested against a simulated ECU that runs
@@ -49,13 +57,17 @@ you open the app — this is expected and safe to bypass.
 
 ## What it does
 
-1. **Connect** tests the cable, the ECU and the high speed that everything else needs.
+1. **Connect** tests the cable and the ECU, and says what Samson can do with
+   [that cable](#supported-hardware).
 2. **Read** shows which ECU it is, saves all 1 MB of it (about 6 minutes) or backs
    up only the 32 KB calibration (under a minute). Reading changes nothing.
 3. **Tune** edits the calibration tables of a saved read.
 4. **Codes** switches trouble codes off, for example after a manual swap.
 5. **Flash** writes the tune to the ECU, or puts an earlier calibration back.
 6. **Report** has the steps and the wire log of the last run, to save or share.
+
+Reading and flashing need a flash program. [The one that is included](engine/flash-program/README.md)
+is still on trial and has to be asked for. Identifying needs none: then Samson asks the ECU's own software.
 
 ### Tune
 
@@ -122,9 +134,23 @@ The backup, the calibration that was written and a report are saved next to your
 
 ## Supported hardware
 
-* **Cable:** TOPDON RLink X3. Support for the OBDX Pro is planned. ELM327 adapters are
-  no longer used.
-* **Computer:** a Mac with Apple silicon. The cable driver has not been tried on
+| Cable | Identify | Read | Flash |
+| --- | --- | --- | --- |
+| **TOPDON RLink X3** | yes | yes | yes |
+| **OBDLink** SX, EX, LX, MX+ (not CX) | yes | about 18 minutes, and only with [Samson's own flash program](engine/flash-program/README.md#samsons-own) | never |
+| **ELM327** and its copies, USB or Bluetooth | yes | no | never |
+
+* **Why not flash over all of them?** Samson only flashes at the high bus speed, 41.6 kbit/s.
+  On this bus, OBDLink and ELM327 adapters only have the normal one, 10.4.
+* **Why can't an ELM327 read?** Reading takes a small program that is loaded into the ECU. An
+  ELM327 can't send messages that long. Some cheap copies can't do this bus, J1850 VPW, at
+  all, although they say so.
+* **OBDLink and ELM327 are new and have not met a real ECU yet**, only simulated adapters that
+  behave as their manuals say. If you try one, please [send the report](#how-to-help).
+* If Samson doesn't recognize your adapter, it lets you choose the port. Over Bluetooth, pair
+  the adapter with the computer first. Adapters that only have Bluetooth LE don't work.
+* Support for the OBDX Pro is planned.
+* **Computer:** a Mac with Apple silicon. The cable drivers have not been tried on
   Windows, Linux or Intel Macs.
 * **Vehicles:** 2002–2004 Isuzu Rodeo / Rodeo Sport / Trooper / Axiom, Frontera, and
   GM siblings that use the J1850 VPW bus and the Delphi PCM32U ECU. If your vehicle
@@ -174,7 +200,8 @@ What it can't protect you from:
 
 ## How to help
 
-Reports from ECUs other than the ones named above are the most useful. Email the saved
+Reports from ECUs other than the ones named above, and from OBDLink and ELM327 adapters,
+are the most useful. Email the saved
 `.md` report to **cooltrainersamson@gmail.com**, with the vehicle's year, make and model
 and any modifications (intake, exhaust, MT swap, etc.). Look through it before you
 share it.
@@ -183,7 +210,8 @@ share it.
 
 ```
 npm install
-npm test             # unit tests
+npm test             # unit tests of the app
+npm run test:engine  # and of the engine
 npm run typecheck    # TypeScript strict check
 npm run dev          # launch in dev mode with hot reload
 npm run dev:sim      # the same, with a simulated ECU instead of a car
@@ -192,19 +220,21 @@ npm run build:engine # package the engine, and check that it is complete
 npm run dist:mac     # .dmg for macOS, with the engine inside
 ```
 
-Requires Node 22+ and npm 10+. The work with dumps and the ECU is done by a Python
-engine, which the app starts from the folder `../rodeoecu`. For the cable it needs
-libusb and two packages:
+Requires Node 22+ and npm 10+. The work with dumps and the ECU is done by the Python
+engine in [`engine/`](engine/README.md). Tuning a dump needs nothing but Python 3.9 or
+later. For the cable it needs libusb and three packages:
 
 ```
 brew install libusb
-python3 -m pip install pyusb numpy
+python3 -m pip install -r engine/requirements.txt
 ```
 
-Set `PCM_TUNER_CORE` or `PCM_TUNER_PYTHON` to use another folder or Python.
+The tests, the simulated ECU and packaging need `engine/requirements-dev.txt` instead.
+Set `PCM_TUNER_PYTHON` to use another Python.
 
-The simulated ECU runs the real flash program on an emulated processor, so you can try
-everything, flashing included. It also needs `python3 -m pip install unicorn`.
+The simulated ECU really runs the flash program, on an emulated processor. With
+`SAMSON_OWN_PROGRAM=1 npm run dev:sim` you can try everything, flashing included. Add
+`SIM_ADAPTER=obdlink` or `SIM_ADAPTER=elm327` to see what those adapters can do.
 
 ## Architecture
 
@@ -218,13 +248,19 @@ src/
     tune/         Tune edits, undo, copy and paste, tune files
     pcm32u/       Names of the trouble codes
 
-../rodeoecu/pcm_tuner/      the engine
-  bridge.py       Commands in, events out, reports
-  image.py        Dumps: identify, check, build
-  tabledefs.py    The calibration tables, and how each is verified
-  dtc.py          The ECU's list of trouble codes
-  live.py         Sessions with the ECU: read, flash, recover
-  sim.py          The simulated cable and ECU for the tests
+engine/
+  pcm_tuner/      The engine
+    bridge.py     Commands in, events out, reports
+    image.py      Dumps: identify, check, build
+    tabledefs.py  The calibration tables, and how each is verified
+    dtc.py        The ECU's list of trouble codes
+    live.py       Sessions with the ECU: identify, read, flash, recover
+    transport.py  Finds the cable that is plugged in
+    serial_adapter.py  OBDLink and ELM327 adapters
+    sim.py        The simulated cables and ECU
+  topdon_x3/      The driver for the X3
+  flash-program/  The programs that run in the ECU. Samson's own, still on trial, is included
+  tests/
 ```
 
 The rest of `shared/` (`elm327`, `kwp`, `scanner`, `seedkey`, `transport`,
@@ -237,7 +273,7 @@ This project is not affiliated with, endorsed by, sponsored by, or otherwise
 connected to General Motors, Isuzu, Delphi, Aptiv, Hitachi Astemo, or any
 vehicle or powertrain manufacturer. References to third-party products,
 services, protocols, and file names — including TIS2000, DllSecurity.dll,
-PCM32U, I-TEC, KWP2000, J1850 VPW, and ELM327 — are used solely for
+PCM32U, I-TEC, KWP2000, J1850 VPW, OBDLink, and ELM327 — are used solely for
 identification and interoperability purposes. All trademarks are the property
 of their respective owners. See [NOTICE](NOTICE) for the full attribution
 and non-affiliation statement.
@@ -263,4 +299,5 @@ README constitutes legal advice.
 ## License
 
 MIT. See [LICENSE](LICENSE) for the full license text and [NOTICE](NOTICE)
-for attribution and trademark information.
+for attribution and trademark information. Samson's own flash program is part of it.
+The one based on PCM Hammer's has another license and is not included.

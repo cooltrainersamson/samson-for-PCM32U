@@ -5,9 +5,9 @@ import { useState, type JSX, type ReactNode } from "react";
 import type { Staged } from "@shared/ipc/events";
 import { plural } from "@shared/text";
 import { describeEdits, editRows, type Edits } from "@shared/tune/tune";
-import { Battery, Facts, LiveLayout, LiveSteps, LOW_BATTERY, Problems, ui } from "../components/live";
+import { Battery, CantReachEcu, Facts, LiveLayout, LiveSteps, LOW_BATTERY, Problems, ui } from "../components/live";
 import { C, FONT_MONO } from "../tokens";
-import type { Run } from "../useRun";
+import { reasonAgainst, type Run } from "../useRun";
 import type { Tune } from "../useTune";
 
 export function FlashTab({ run, tune, prepared, onPrepare }: {
@@ -121,7 +121,7 @@ export function FlashTab({ run, tune, prepared, onPrepare }: {
     );
   } else {
     const changes = dump ? describeEdits(dump, edits) : "";
-    const blocked = !dump || dump.build_blocker !== null;
+    const blocked = !dump || dump.build_blocker !== null || reasonAgainst("cant_write", results) !== null;
     view = (
       <>
         <h2 style={ui.h2}>Write to the ECU</h2>
@@ -130,6 +130,7 @@ export function FlashTab({ run, tune, prepared, onPrepare }: {
           copies the new one to a spare part of its flash, where the ECU checks it. The calibration it runs on stays as
           it is until you confirm the second step.
         </p>
+        <CantReachEcu what="cant_write" results={results} />
         {command === "flash-stage" && <Problems state={run.state} />}
         {!dump && (
           <div style={ui.card}>

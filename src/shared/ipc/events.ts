@@ -141,6 +141,39 @@ export interface Command {
   readonly args?: Record<string, unknown>;
 }
 
+/** Why something can't be done, and what to do about it. */
+export interface Reason {
+  readonly message: string;
+  readonly why?: string | null;
+  readonly fix?: string | null;
+}
+
+/** Result "engine", the answer to "ping". */
+export interface EngineInfo {
+  /** Why this copy of Samson can only test the cable and identify an ECU, or null if it can read and write one too. */
+  readonly flash_program_problem: Reason | null;
+}
+
+/** Result "cable_capability": what the cable that was tested last can do. */
+export interface Capability {
+  /** The ECU answers at high speed, only at the normal speed, or not at all. */
+  readonly tier: "VPW_4X" | "VPW_1X" | "NONE";
+  readonly battery: number | null;
+  /** What it calls itself, such as "TOPDON X3" or "ELM327 v1.5". */
+  readonly cable: string;
+  /** Why this copy of Samson can't read an ECU over it, or null if it can. The same for flashing. */
+  readonly cant_read: Reason | null;
+  readonly cant_write: Reason | null;
+}
+
+/** Result "ports", when no cable was found: where an adapter could be. */
+export interface SerialPort {
+  readonly port: string;
+  readonly name: string;
+  /** Samson tried it already. */
+  readonly likely: boolean;
+}
+
 /** Result "session": whether the cable is in use, and what the ECU is waiting for. */
 export interface SessionState {
   readonly busy: boolean;
@@ -160,6 +193,10 @@ export interface EcuInfo {
   readonly serial: string | null;
   readonly vin: string | null;
   readonly battery: number | null;
+  /** The ECU's own software told all this. It does not tell the 4 letters on the ECU's label. */
+  readonly told: boolean;
+  /** What it was identified over, such as "TOPDON X3". */
+  readonly cable: string;
 }
 
 /** Result "staged": what is ready to be written. */

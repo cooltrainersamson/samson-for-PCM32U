@@ -1,0 +1,40 @@
+Samson for PCM32U
+Copyright (c) 2026 cooltrainersamson
+Released under the MIT License, see LICENSE.
+
+
+Not affiliated
+
+This project is not affiliated with, endorsed by, sponsored by or otherwise
+connected to General Motors, Isuzu, Delphi, Aptiv, Hitachi Astemo, TOPDON, OBD
+Solutions, Elm Electronics, the PCM Hammer project, or any other maker of
+vehicles, control units or diagnostic tools. Their names, and names such as
+PCM32U, I-TEC, TIS2000, Tech 2, RLink, OBDLink, KWP2000, J1850 VPW and ELM327,
+are used only to say what Samson works with. All trademarks are the property of
+their respective owners.
+
+
+The flash programs
+
+Samson reads and writes an ECU with a program that runs inside it. Samson's own,
+engine/flash-program/samson_flash, was written for Samson from data sheets and is
+under the MIT License like the rest. No real ECU has run it yet.
+
+The one that has is based on the kernels of PCM Hammer
+(https://github.com/PcmHammer/PcmHammer), Copyright (c) 2018-2026 Antus /
+PCMHacking.net, NSFW, Gampy and the PCM Hammer kernel contributors. Those are not
+open source and may not be passed on outside PCM Hammer. That program is
+therefore not part of this repository or of anything that can be downloaded from
+it. See engine/flash-program/README.md.
+
+
+Third-party software
+
+Samson uses the following, each under its own license:
+
+  Electron, React, electron-updater, node-serialport     MIT
+  NumPy, PyUSB, pySerial                                 BSD-3-Clause
+  Python                                                 PSF-2.0
+  libusb                                                 LGPL-2.1-or-later
+  PyInstaller (its start-up code in the packed engine)   GPL-2.0-or-later, with
+                                                         an exception for this use

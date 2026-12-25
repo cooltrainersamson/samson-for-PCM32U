@@ -2,12 +2,16 @@
 // traffic, problems and results. The events come from the engine through the main process.
 import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import type {
+  Capability,
   Command,
   EcuInfo,
+  EngineInfo,
   Flashed,
   PhaseId,
+  Reason,
   RunEvent,
   SavedFile,
+  SerialPort,
   SessionState,
   Staged,
 } from "@shared/ipc/events";
@@ -35,21 +39,23 @@ export interface WireEntry {
   readonly ts: number;
 }
 
-export interface Capability {
-  readonly tier: "VPW_4X" | "VPW_1X" | "NONE";
-  readonly battery: number | null;
-}
-
 /** What the engine reported, by key. */
 export interface Results {
+  readonly engine?: EngineInfo;
   readonly session?: SessionState;
   readonly ecu?: EcuInfo;
   readonly cable_capability?: Capability;
+  readonly ports?: readonly SerialPort[];
   readonly dump_saved?: SavedFile;
   readonly backup_saved?: SavedFile;
   readonly staged?: Staged;
   readonly flashed?: Flashed;
   readonly readback?: { readonly same: boolean; readonly file: string };
+}
+
+/** Why the ECU can't be read, or written: because of the cable that was tested last, or of this copy of Samson. */
+export function reasonAgainst(what: "cant_read" | "cant_write", results: Results): Reason | null {
+  return results.cable_capability?.[what] ?? results.engine?.flash_program_problem ?? null;
 }
 
 export interface RunState {
@@ -114,13 +120,24 @@ type Action =
 export function reducer(state: RunState, action: Action): RunState {
   switch (action.kind) {
     case "start": {
-      const { session, ecu, cable_capability, staged } = state.results;
+      const { engine, session, ecu, cable_capability, staged } = state.results;
       return {
         ...initialState(),
         active: true,
         command: action.cmd,
-        // What stays true from one command to the next. The rest belongs to the run that made it.
-        results: { session, ecu, cable_capability, ...(session?.staged ? { staged } : {}) },
+        // What stays true from one command to the next. The rest belongs to the run that made it. A new test of the
+        // cable may find another one.
+        results: {
+          engine,
+          session,
+          ecu,
+          cable_capability: action.cmd === "probe-cable" ? undefined : cable_capability,
+          ...(session?.staged ? { staged } : {}),
+        },
+        // Ending a session has no report of its own. Keep the one about what was done in it.
+        ...(action.cmd === "disconnect"
+          ? { reportMarkdown: state.reportMarkdown, suggestedFilename: state.suggestedFilename, userSummary: state.userSummary }
+          : {}),
       };
     }
     case "finished":
@@ -195,6 +212,9 @@ export function useRun() {
       }),
     [],
   );
+
+  // Ask the engine what it can do. Nobody waits for this, so it is not a run.
+  useEffect(() => void window.samson.sendCommand({ id: "hello", cmd: "ping" }).catch(() => undefined), []);
 
   /** Run a command to its end. Only one runs at a time; a second one is not started. */
   const runCommand = useCallback(async (cmd: Command): Promise<boolean> => {

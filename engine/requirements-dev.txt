@@ -1,0 +1,4 @@
+# For the tests, the simulated ECU and packaging
+-r requirements.txt
+pyinstaller
+unicorn

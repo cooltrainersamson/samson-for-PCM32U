@@ -1,0 +1,4 @@
+# The cable driver. It also needs libusb: brew install libusb
+numpy
+pyserial
+pyusb

@@ -2,9 +2,9 @@
 // and what went wrong.
 import type { CSSProperties, JSX, ReactNode } from "react";
 import { sentence } from "@shared/text";
-import { PHASE_LABELS, type PhaseId } from "@shared/ipc/events";
+import { PHASE_LABELS, type PhaseId, type Reason } from "@shared/ipc/events";
 import { C, FONT_SANS } from "../tokens";
-import type { Run, RunState } from "../useRun";
+import { reasonAgainst, type Results, type Run, type RunState } from "../useRun";
 import { PhaseCard } from "./PhaseCard";
 import { WireLog } from "./WireLog";
 
@@ -75,14 +75,36 @@ export function LiveSteps({ state, phases }: { state: RunState; phases: readonly
 export function Problems({ state }: { state: RunState }): JSX.Element | null {
   if (state.errors.length === 0) return null;
   return (
-    <div role="alert" style={{ ...ui.card, borderColor: C.red, fontSize: 13, lineHeight: 1.6 }}>
+    <div role="alert" style={{ ...ui.card, borderColor: C.red }}>
       {state.errors.map((e, i) => (
         <div key={i} style={{ marginTop: i === 0 ? 0 : 10 }}>
-          <strong style={{ color: C.text }}>{sentence(e.message)}</strong>
-          {e.why && <div style={{ color: C.textMed }}>{sentence(e.why)}</div>}
-          {e.fix && <div style={{ color: C.tiffany }}>{sentence(e.fix)}</div>}
+          <Explained {...e} />
         </div>
       ))}
+    </div>
+  );
+}
+
+/** Where reading or writing would start: why that is not possible, if so. */
+export function CantReachEcu({ what, results }: { what: "cant_read" | "cant_write"; results: Results }): JSX.Element | null {
+  const reason = reasonAgainst(what, results);
+  if (!reason) return null;
+  return (
+    <div role="status" style={{ ...ui.card, borderColor: C.yellow }}>
+      <Explained {...reason} />
+      {results.cable_capability?.[what] && (
+        <div style={{ fontSize: 13, lineHeight: 1.6, color: C.textMed }}>If you plug in another cable, test it in Connect first.</div>
+      )}
+    </div>
+  );
+}
+
+export function Explained({ message, why, fix }: Reason): JSX.Element {
+  return (
+    <div style={{ fontSize: 13, lineHeight: 1.6 }}>
+      <strong style={{ color: C.text }}>{sentence(message)}</strong>
+      {why && <div style={{ color: C.textMed }}>{sentence(why)}</div>}
+      {fix && <div style={{ color: C.tiffany }}>{sentence(fix)}</div>}
     </div>
   );
 }
