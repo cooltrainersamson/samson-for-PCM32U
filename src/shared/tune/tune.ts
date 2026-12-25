@@ -49,6 +49,8 @@ export interface Dump {
   readonly known: boolean | null;
   /** Whether it is set up for a manual transmission now; null if its code does not tell. */
   readonly manual: boolean | null;
+  /** It holds the calibration and nothing else, as every cable can read it. Enough to tune, but not to flash. */
+  readonly only_calibration: boolean;
   /** What is wrong with the read, or null if it passes the ECU's own checksum. */
   readonly damage: { readonly message: string; readonly why: string; readonly fix: string } | null;
   /** Why this dump can be viewed and edited but not built, or null. */
@@ -69,7 +71,11 @@ export interface TroubleCode {
   readonly lock: string | null;
   /** Off in Isuzu's own manual-transmission calibration. */
   readonly manual_swap: boolean;
+  /** Which emission control it watches, or null. The law may forbid to switch these off. */
+  readonly emissions: EmissionControl | null;
 }
+
+export type EmissionControl = "rear_o2" | "catalyst" | "evap" | "egr";
 
 /** Edited cells only, keyed by cellKey(). Never mutated: every change makes a new object. */
 export type Edits = Readonly<Record<string, number>>;
@@ -267,14 +273,31 @@ export function switchCodes(edits: Edits, codes: readonly TroubleCode[], on: boo
   return changed ? next : edits;
 }
 
-/** What a tune changes, in words: "3 cells in 1 table, 22 trouble codes off". */
+/** The same for all codes of one emission control. Isuzu's calibrations that have the codes of the rear oxygen sensors
+ *  off also have the mixture correction by these sensors off: it starts at 200 °C, the highest value of its table. So
+ *  this does both. Otherwise the ECU would go on correcting by sensors that may be gone. */
+export function switchControl(dump: Dump, edits: Edits, control: EmissionControl, on: boolean): Edits {
+  const next = switchCodes(edits, dump.codes.filter((c) => c.emissions === control), on);
+  const correction = control === "rear_o2" && dump.tables.find((t) => t.name === "rear_o2");
+  if (!correction) return next;
+  return applyOp(correction, next, { r0: 0, c0: 0, r1: 0, c1: 0 }, on ? { kind: "reset" } : { kind: "set", value: correction.hi });
+}
+
+/** The emissions codes that a tune switches off. Somebody has to answer for that before it is built or flashed. */
+export function emissionsOff(dump: Dump, edits: Edits): string[] {
+  return dump.codes.filter((c) => c.emissions !== null && c.on && !codeIsOn(c, edits)).map((c) => c.name);
+}
+
+/** What a tune changes, in words: "3 cells in 1 table, 24 trouble codes off, 2 of them for emissions". */
 export function describeEdits(dump: Dump, edits: Edits): string {
   const tables = dump.tables.filter((t) => editCount(edits, t.name) > 0);
   const cells = tables.reduce((n, t) => n + editCount(edits, t.name), 0);
   const off = dump.codes.filter((c) => c.on && !codeIsOn(c, edits)).length;
+  const emissions = emissionsOff(dump, edits).length;
   return [
     cells > 0 && `${plural(cells, "cell")} in ${plural(tables.length, "table")}`,
     off > 0 && `${plural(off, "trouble code")} off`,
+    emissions > 0 && `${emissions === off ? "all" : `${emissions} of them`} for emissions`,
   ]
     .filter(Boolean)
     .join(", ");

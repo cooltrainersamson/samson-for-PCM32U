@@ -18,8 +18,8 @@ export function ConnectTab({ run, onContinue }: { run: Run; onContinue: () => vo
       <h2 style={ui.h2}>Connect to the ECU</h2>
       <p style={ui.lead}>
         Plug the cable into this computer and into the car’s OBD-II port, then turn the key on. Leave the engine off. A
-        TOPDON X3 can do everything. An OBDLink or an ELM327 adapter can identify the ECU, and some can read it, but
-        Samson never flashes over them: they don’t have the high bus speed.
+        TOPDON X3 can do everything. Over an OBDLink or an ELM327 adapter Samson can identify the ECU and read at least
+        its calibration, which is enough to tune it. It never flashes over them: they don’t have the high bus speed.
       </p>
       <div style={ui.card}>
         <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
@@ -45,7 +45,7 @@ export function ConnectTab({ run, onContinue }: { run: Run; onContinue: () => vo
               ["ECU answers", yes(cap.tier !== "NONE")],
               ["High speed", yes(cap.tier === "VPW_4X")],
               ["Battery", <Battery volts={cap.battery} />],
-              ["Can read an ECU", yes(!cap.cant_read)],
+              ["Can read an ECU", cap.cant_read ? <span style={{ color: C.yellow }}>Only its calibration, slowly</span> : yes(true)],
               ["Can flash an ECU", yes(!cap.cant_write)],
             ]}
           />

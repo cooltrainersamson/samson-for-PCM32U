@@ -9,6 +9,7 @@ import {
   applyTune,
   commit,
   editRows,
+  emissionsOff,
   parseTune,
   redo,
   serializeTune,
@@ -18,9 +19,10 @@ import {
   type History,
 } from "@shared/tune/tune";
 
-/** What the engine built. `sa3` is null when the edits reach beyond that sector. */
+/** What the engine built. `sa3` is null when the edits reach beyond that sector, and `full` when only the calibration
+ *  was read: an image without the ECU's software would kill an ECU. */
 export interface FlashImage {
-  readonly full: { readonly path: string; readonly file: string; readonly order: Dump["order"] };
+  readonly full: { readonly path: string; readonly file: string; readonly order: Dump["order"] } | null;
   readonly sa3: { readonly path: string; readonly file: string; readonly crc: string } | null;
   readonly changed_cells: number;
   readonly changed_bytes: number;
@@ -82,6 +84,9 @@ export function useTune() {
   const [busy, setBusy] = useState<"opening" | "building" | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [built, setBuilt] = useState<{ image: FlashImage; edits: Edits } | null>(null);
+  // Whether the user has said that they answer for switching emissions codes off. Asked again for every dump, and never
+  // saved with a tune: whoever opens somebody else's has to say it too.
+  const [responsible, setResponsible] = useState(false);
 
   const edits = history.now;
   const empty = (e: Edits): boolean => Object.keys(e).length === 0;
@@ -117,6 +122,7 @@ export function useTune() {
       setSaved(NO_EDITS);
       setTunePath(null);
       setBuilt(null);
+      setResponsible(false);
     } catch (err) {
       setNotice(asNotice(err));
     } finally {
@@ -138,14 +144,13 @@ export function useTune() {
       setHistory((h) => commit(h, next)); // undo brings back what was there before
       setSaved(next);
       setTunePath(file.path);
-      setNotice(
-        tune.baselineSha256 === dump.sha256
-          ? null
-          : {
-              kind: "info",
-              text: `This tune was made from another dump (${tune.baselineFile}). Every cell it edits holds the same original value here, so it fits.`,
-            },
-      );
+      const said = [
+        tune.baselineSha256 !== dump.sha256 &&
+          `This tune was made from another dump (${tune.baselineFile}). Every cell it edits holds the same original value here, so it fits.`,
+        !responsible && emissionsOff(dump, next).length > 0 &&
+          "This tune switches emissions codes off. Before you can build or flash it, confirm in Codes that you may do that.",
+      ].filter(Boolean);
+      setNotice(said.length > 0 ? { kind: "info", text: said.join(" ") } : null);
     } catch (err) {
       setNotice(asNotice(err));
     }
@@ -180,7 +185,7 @@ export function useTune() {
       }));
       const image = await callEngine<FlashImage>(
         "build-image",
-        { baseline: dump.path, sa3: dump.sa3_path, sha256: dump.sha256, edits: rows },
+        { baseline: dump.path, sa3: dump.sa3_path, sha256: dump.sha256, edits: rows, responsible },
         "flash_image",
       );
       setBuilt({ image, edits });
@@ -204,6 +209,10 @@ export function useTune() {
     setNotice,
     /** Only while it still matches the edits on screen. */
     image: built && built.edits === edits ? built.image : null,
+    responsible,
+    setResponsible,
+    /** The tune switches emissions codes off, and nobody has said yet that they answer for it. */
+    unanswered: dump !== null && !responsible && emissionsOff(dump, edits).length > 0,
     canUndo: history.past.length > 0,
     canRedo: history.future.length > 0,
     undo: () => setHistory(undo),

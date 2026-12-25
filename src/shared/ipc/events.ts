@@ -129,6 +129,7 @@ export interface Command {
     | "probe-cable"
     | "identify"
     | "dump"
+    | "read-calibration"
     | "backup"
     | "locate"
     | "build-image"
@@ -150,7 +151,7 @@ export interface Reason {
 
 /** Result "engine", the answer to "ping". */
 export interface EngineInfo {
-  /** Why this copy of Samson can only test the cable and identify an ECU, or null if it can read and write one too. */
+  /** Why this copy of Samson can only identify an ECU and read its calibration, or null if it can do everything. */
   readonly flash_program_problem: Reason | null;
 }
 
@@ -161,7 +162,8 @@ export interface Capability {
   readonly battery: number | null;
   /** What it calls itself, such as "TOPDON X3" or "ELM327 v1.5". */
   readonly cable: string;
-  /** Why this copy of Samson can't read an ECU over it, or null if it can. The same for flashing. */
+  /** Why this copy of Samson can't read a whole ECU over it, or null if it can. The same for flashing. The calibration
+   *  alone can be read over any cable, slowly. */
   readonly cant_read: Reason | null;
   readonly cant_write: Reason | null;
 }
@@ -215,6 +217,8 @@ export interface Staged {
   /** Cells nobody edited that differ in the ECU. They go back to what the Tune tab shows. */
   readonly reset_cells: number;
   readonly reset_in: readonly string[];
+  /** The emissions codes that the tune switches off. */
+  readonly emissions_off: readonly string[];
 }
 
 /** Result "flashed". */
@@ -230,6 +234,8 @@ export interface SavedFile {
   readonly file: string;
   readonly checksum_ok: boolean;
   readonly name: string;
+  /** It is a read of the calibration only. */
+  readonly only_calibration?: boolean;
 }
 
 export interface RunOptions {

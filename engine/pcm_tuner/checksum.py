@@ -92,22 +92,20 @@ def _apply_edits(image: bytes, edits: dict[int, int]) -> bytearray:
     return buf
 
 
-def compute_comp(image: bytes, edits: dict[int, int], *, comp_slots: dict[str, int]) -> dict[int, int]:
+def compute_comp(image: bytes, edits: dict[int, int], covers: dict[str, list[tuple[int, int]]], *,
+                 comp_slots: dict[str, int]) -> dict[int, int]:
     """{address: word} that brings each list which `edits` {address: byte} touch back to zero.
 
-    `image` is right before the edits. comp_slots {"B": address} names the spare word to use for a list. It must
-    be FFFF, inside that list's ranges and not edited itself."""
+    `image` is right before the edits, and `covers` {"B": ranges} says what each list covers. comp_slots {"B": address}
+    names the spare word to use for a list. It must be FFFF, inside that list's ranges and not edited itself."""
     image = bytes(image)
     if not edits:
         return {}
-
-    desc_a, desc_b = find_checksum_dir(image)
     edited = _apply_edits(image, edits)
 
     out: dict[int, int] = {}
-    for tag, desc in (("A", desc_a), ("B", desc_b)):
-        ranges = parse_ranges(image, desc)
-        if not ranges or not any(_in_span(a, ranges) for a in edits):
+    for tag, ranges in covers.items():
+        if not any(_in_span(a, ranges) for a in edits):
             continue
         slot = comp_slots.get(tag)
         if slot is None:

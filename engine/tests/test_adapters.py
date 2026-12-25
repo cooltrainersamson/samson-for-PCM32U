@@ -14,7 +14,7 @@ import types
 import unittest
 from unittest import mock
 
-from pcm_tuner import bridge, image, live
+from pcm_tuner import bridge, image, layouts, live
 from tests import made_up_ecu
 from tests.test_flash_program import OwnProgram
 
@@ -26,6 +26,8 @@ if CAN:
 
 ECU = made_up_ecu.build()
 WHO = image.identity(ECU)
+CALIBRATION = ECU[0x8000:0x20000]
+LAYOUT = made_up_ecu.layout(ECU)
 TESTER, FACTORY = b"\x8c\xfe\xf0", b"\x6c\x10\xf0"
 EDIT = dict(table="spark_main", row=20, col=5, value=30.5)
 
@@ -148,7 +150,7 @@ class TheAdapter(AdapterCase):
         port.write = lambda data: (written.append(data), write(data))[1]
         adapter.late = True
         for message in (FACTORY + b"\x3c\x14", TESTER + b"\x3f", FACTORY + b"\x3c\x16"):
-            adapter.spoke = 0
+            adapter.here = float("-inf")
             adapter.send(message)
         self.assertGreater(len(written), 5)
         self.assertFalse([w for w in written if w.strip(b" ") == b"\r"])
@@ -180,7 +182,7 @@ class TheAdapter(AdapterCase):
                 ("6c10f03c14", "3C141", "ATR1", "64"), ("6cfef02800", "2800", "ATR1", "64"), ("8cfef03f", "3F", "ATR0", "64"),
                 ("6c10f035000200008000", "350002000080001", "ATR1", "FF"),
                 ("6d10f0368000000000", "368000000000", "ATR0", "64"), ("6cfef0a1", "A1", "ATR0", "64")):
-            adapter.spoke = 0
+            adapter.here = float("-inf")
             adapter.send(bytes.fromhex(message))
             self.assertEqual(port.commands[-1], command)
             self.assertEqual((adapter.settings["ATR"], adapter.settings["ATST"], adapter.settings["ATSH"]),
@@ -199,9 +201,9 @@ class TheAdapter(AdapterCase):
         ecu, now = self.plug("obdlink"), [100.0]
         cable = transport.open_cable()
         with mock.patch.object(serial_adapter.time, "monotonic", lambda: now[0]):
-            cable.req(FACTORY + b"\x3c\x14")
-            for passed, sent in ((0.1, 0), (0.2, 0), (0.2, 1), (0.1, 1), (0.4, 2)):
+            for passed, sent in ((0, 1), (0.5, 1), (1, 1), (0.6, 2), (0.1, 2), (2, 3)):
                 now[0] += passed
+                cable.req(FACTORY + b"\x3c\x14")          # it does not count this
                 cable.tp()
                 self.assertEqual(ecu.log.count(TESTER + b"\x3f"), sent)
 
@@ -368,8 +370,9 @@ class AnElm327(Commands):
             ecu = self.plug(kind)
             got = self.do("probe-cable")[0]["cable_capability"]
             self.assertEqual((got["tier"], got["cable"], got["battery"]), ("VPW_1X", name, 12.6))
-            self.assertEqual(got["cant_read"]["message"], f"the {name} can only identify an ECU" if kind == "elm327" else
-                             f"this copy of Samson can only identify an ECU over the {name}")
+            self.assertEqual(got["cant_read"]["message"], f"the {name} can't read a whole ECU" if kind == "elm327" else
+                             f"this copy of Samson can't read a whole ECU over the {name}")
+            self.assertIn("read its calibration instead", got["cant_read"]["fix"])
             self.assertEqual(got["cant_write"]["message"], f"Samson does not flash over the {name}")
             self.assertEqual({m[3] for m in ecu.log}, {0x28, 0x20})
 
@@ -410,6 +413,161 @@ class AnElm327(Commands):
             _, error = self.do("identify")
         self.assertEqual(error["message"], "the ECU did not say who it is")
         self.assertUntouched(ecu)
+
+    def read_calibration(self, name="new.cal.bin"):
+        """(what the command reported, its error, the file or None)"""
+        path = os.path.join(self.dir, name)
+        got, error = self.do("read-calibration", path=path)
+        if error:
+            self.assertFalse(os.path.exists(path))
+            return got, error, None
+        with open(path, "rb") as f:
+            return got, None, f.read()
+
+    def test_read_the_calibration(self):
+        for kind in self.adapters:
+            for known in (True, False):
+                with self.subTest(kind, known=known), mock.patch.dict(layouts.KNOWN, {WHO.software: LAYOUT} if known else {}):
+                    ecu = self.plug(kind)
+                    got, _, data = self.read_calibration(f"{kind}-{known}.cal.bin")
+                    self.assertEqual(data, CALIBRATION)
+                    self.assertEqual({k: got["dump_saved"][k] for k in ("checksum_ok", "name", "only_calibration")},
+                                     {"checksum_ok": True, "name": WHO.name, "only_calibration": True})
+                    self.assertFalse(got["session"]["busy"] or got["session"]["unfinished"])
+                    self.assertUntouched(ecu)
+                    self.assertIsNone(ecu.kernel)
+                    self.assertEqual({m[3] for m in ecu.log}, {0x28, 0x3C, 0x23, 0x3F, 0x20}, "nothing is unlocked or loaded")
+                    self.assertLessEqual(max(len(m) for m in ecu.log), 3 + 8)
+                    asked = [int.from_bytes(m[4:7], "big") for m in ecu.log if m[3] == 0x23]
+                    self.assertEqual(asked, list(range(0x8000, 0x18C00 if known else 0x19000, 4)), "and not a KB more than it has to")
+                    self.assertEqual(ecu.log[-1][3], 0x20, "back to normal")
+                    said = [e["message"] for e in self.events if e["type"] == "narrate"]
+                    self.assertEqual(any("has not seen this software version" in s for s in said), not known)
+                    done = [e for e in self.events if e["type"] == "progress"]
+                    self.assertEqual((done[-1]["done"], done[-1]["total"]), ((67 if known else 68) * 1024,) * 2)
+                    self.assertLess(sum(e["type"] == "wire" for e in self.events), 100, "a log of all this would help nobody")
+
+    def test_the_ecu_hears_that_somebody_is_there(self):
+        """It goes back to normal after five seconds without a 3F, and does not count anything else."""
+        ecu, clock, heard = self.plug("elm327"), [0.0], []
+
+        def send(msg):
+            clock[0] += 0.05                                # what a question and its answer take
+            if msg[3] in (0x28, 0x3F, 0x23):
+                heard.append((clock[0], msg[3] == 0x23))
+        ecu.cable.on_send = send
+        with mock.patch.object(serial_adapter.time, "monotonic", lambda: clock[0]):
+            self.assertEqual(self.read_calibration()[2], CALIBRATION)
+        signs = [at for at, question in heard if not question]
+        self.assertLess(max(b - a for a, b in zip(signs, signs[1:] + [heard[-1][0]])), 2.5)
+        self.assertLess(len(signs), clock[0] / 1.9, "nor more often than it has to")
+
+    def test_a_bad_line(self):
+        """Lost answers, damaged ones, and the answer to another question."""
+        ecu, n, last = self.plug("elm327"), [0], [b""]
+
+        def reply(msg):
+            if msg[3] != 0x63:
+                return msg
+            n[0] += 1
+            before, last[0] = last[0], msg
+            if n[0] % 97 == 0:
+                return None
+            if n[0] % 89 == 0:
+                return msg[:6] + bytes([msg[6] ^ 0x40]) + msg[7:]
+            return before if n[0] % 83 == 0 else msg
+        ecu.cable.on_reply = reply
+        self.assertEqual(self.read_calibration()[2], CALIBRATION)
+        self.assertGreater(n[0], 0x11000 // 4 + 500)
+
+    def test_it_goes_on_where_it_was_cut_off(self):
+        self.addCleanup(setattr, live, "_cut_off", None)
+        questions = lambda: sum(m[3] == 0x23 for m in ecu.log)
+        ecu = self.plug("elm327")
+        ecu.cable.on_send = lambda msg: setattr(ecu.cable, "unplugged", msg[3:7] == b"\x23\x01\x20\x00")
+        got, error, _ = self.read_calibration()
+        self.assertEqual(error["message"], "the ECU stopped answering")
+        self.assertIn("What was read so far is kept", error["why"])
+        self.assertFalse(got["session"]["unfinished"], "nothing was written, so nothing is unfinished")
+        # Another ECU is another matter. The user stops this one, and then lets it go on.
+        other = bytearray(ECU)
+        other[0x4056 + 16] ^= 1
+        ecu = self.plug("elm327", bytes(other))
+        with mock.patch.object(bridge, "STOP", mock.Mock(is_set=lambda: questions() > 12_000)):
+            self.assertEqual(self.read_calibration()[1]["message"], "stopped")
+        self.assertGreater(questions(), 12_000, "it did not start where the other one was cut off")
+        ecu.log.clear()
+        self.assertEqual(self.read_calibration()[2], CALIBRATION)
+        self.assertTrue(any("goes on from there" in e["message"] for e in self.events if e["type"] == "narrate"))
+        self.assertLess(questions(), 0x11000 // 4 - 11_000)
+        # The next one starts from the beginning.
+        ecu.log.clear()
+        self.assertEqual(self.read_calibration("again.cal.bin")[2], CALIBRATION)
+        self.assertEqual(questions(), 0x11000 // 4)
+        self.assertUntouched(ecu, bytes(other))
+
+    def test_the_cable_needs_a_fresh_start_on_the_way(self):
+        ecu = self.plug("elm327")
+        opened, dead = [], []
+
+        def reply(msg):                                     # from here on nothing gets through until it is opened again
+            if msg[3:6] == b"\x63\x90\x00" and not opened:
+                dead.append(1)
+            return None if dead else msg
+        ecu.cable.on_reply = reply
+        original = serial.Serial
+
+        def again(*args, **kwargs):
+            if dead:
+                opened.append(dead.clear())
+            return original(*args, **kwargs)
+        with mock.patch.object(serial, "Serial", again):
+            _, _, data = self.read_calibration()
+        self.assertEqual((data, len(opened)), (CALIBRATION, 1))
+
+    def test_an_ecu_that_does_not_hand_it_out(self):
+        """In May 2026 a 2003 Rodeo refused with 11. All that we know the software of do not."""
+        for kind in self.adapters:
+            ecu = self.plug(kind, hands_out=False)
+            _, error, _ = self.read_calibration()
+            self.assertEqual(error["message"], "this ECU does not hand out its calibration")
+            self.assertIn("with code 11", error["why"])
+            self.assertEqual(sum(m[3] == 0x23 for m in ecu.log), 2)
+            self.assertIn("7f 23 00 80 00 01 11", self.report())
+            self.assertUntouched(ecu)
+
+    def test_an_ecu_that_does_not_say_who_it_is(self):
+        ecu = self.plug("elm327")
+        with mock.patch.object(sim.Ecu, "_told", lambda *_: b""):
+            got, _, data = self.read_calibration()
+        self.assertEqual((data, got["dump_saved"]["name"]), (CALIBRATION, "MADE 02 UESUS AT"))
+        self.assertUntouched(ecu)
+
+    def test_a_calibration_with_a_wrong_checksum(self):
+        flash = bytearray(ECU)
+        flash[0x9000] ^= 1
+        for known in ({WHO.software: LAYOUT}, {}):
+            with mock.patch.dict(layouts.KNOWN, known):
+                self.plug("elm327", bytes(flash))
+                got, _, data = self.read_calibration(f"{len(known)}.cal.bin")
+                self.assertEqual((data, got["dump_saved"]["checksum_ok"]), (bytes(flash[0x8000:0x20000]), False))
+                self.assertTrue(any("checksum does not come out right" in e["message"] for e in self.events if e["type"] == "warning"))
+
+    def test_a_calibration_with_a_gap_that_reaches_further(self):
+        """No known one does. But a blank KB alone is not taken for the end."""
+        flash = bytearray(ECU)
+        flash[0x18000:0x1C000] = b"\xff" * 0x4000
+        flash[0x1C000:0x1C100] = bytes(range(256))
+        total = sum(int.from_bytes(flash[i:i + 2], "big") for i in range(0x8000, 0x1C100, 2)) & 0xFFFF
+        flash[0x1C002:0x1C004] = ((int.from_bytes(flash[0x1C002:0x1C004], "big") - total) & 0xFFFF).to_bytes(2, "big")
+        self.plug("elm327", bytes(flash))
+        got, _, data = self.read_calibration()
+        self.assertEqual((data, got["dump_saved"]["checksum_ok"]), (bytes(flash[0x8000:0x20000]), True))
+
+    def test_what_it_never_replaces(self):
+        self.plug("elm327")
+        self.assertIn("there already is a file", self.do("read-calibration", path=self.dump)[1]["message"])
+        self.assertIn("no file name", self.do("read-calibration")[1]["message"])
 
     def test_nothing_else_even_asks_the_ecu(self):
         for kind in self.adapters:
@@ -636,7 +794,27 @@ class AnObdlink(OwnProgram, Commands):
                 s.read_all()
         self.assertIsNone(ecu.kernel)
 
-    def test_an_elm327_still_only_identifies(self):
+    def test_the_calibration_of_an_ecu_that_still_runs_the_flash_program(self):
+        """Then that is asked, which is quicker, and the ECU is handed back to its own software."""
+        for left_by, read_by in ((None, None), ("obdlink", "obdlink"), ("obdlink", "elm327")):
+            ecu, path = self.plug(left_by), os.path.join(self.dir, f"{left_by}-{read_by}.cal.bin")
+            s = live.Session(bridge.EM)
+            s.open()
+            ecu.cable.unplugged = True                      # the app went away without a word
+            s.close()
+            self.assertIsNotNone(ecu.kernel)
+            ecu.log.clear()
+            self.swap(ecu, read_by)
+            got, _ = self.do("read-calibration", path=path)
+            with open(path, "rb") as f:
+                self.assertEqual((f.read(), got["dump_saved"]["checksum_ok"]), (CALIBRATION, True))
+            self.assertFalse(any(m[3] == 0x23 for m in ecu.log))
+            self.assertIsNone(ecu.kernel)
+            self.assertEqual((bytes(ecu.flash), ecu.erased), (ECU, []))
+            if read_by:
+                self.assertUntouched(ecu)
+
+    def test_an_elm327_still_only_uses_the_ecu_s_own_software(self):
         ecu = self.plug("elm327")
         got = self.do("probe-cable")[0]["cable_capability"]
         self.assertIn("an OBDLink SX, EX, LX or MX+", got["cant_read"]["fix"])
@@ -646,6 +824,27 @@ class AnObdlink(OwnProgram, Commands):
 
 
 class TheX3(Commands):
+    def test_without_a_flash_program_it_can_read_the_calibration_too(self):
+        ecu, path = self.plug(None), os.path.join(self.dir, "new.cal.bin")
+        gone = "flash-program/not-there.bin"
+        with mock.patch.object(live, "PROGRAM", gone), mock.patch.object(live, "PROVEN", {gone: ""}):
+            got, _ = self.do("read-calibration", path=path)
+        with open(path, "rb") as f:
+            self.assertEqual((f.read(), got["dump_saved"]["checksum_ok"]), (CALIBRATION, True))
+        self.assertEqual({m[3] for m in ecu.log}, {0x28, 0x3C, 0x23, 0x3F, 0x20})
+        self.assertUntouched(ecu)
+
+    def test_an_ecu_that_has_another_key(self):
+        """It can't be flashed, but it hands out its calibration all the same."""
+        ecu = self.plug(None, key=0x1234)
+        _, error = self.do("probe-cable")
+        self.assertEqual(error["message"], "the ECU did not accept the key")
+        ecu.log.clear()
+        got, _ = self.do("read-calibration", path=os.path.join(self.dir, "new.cal.bin"))
+        self.assertTrue(got["dump_saved"]["checksum_ok"])
+        self.assertFalse(any(m[3] == 0x27 for m in ecu.log), "no second try with a wrong key")
+        self.assertUntouched(ecu)
+
     def test_without_a_flash_program_it_can_identify_too(self):
         ecu = self.plug(None)
         gone = "flash-program/not-there.bin"

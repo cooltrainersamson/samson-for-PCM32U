@@ -80,8 +80,8 @@ export function TuneTab({ tune, cableBusy }: {
         <div style={S.empty}>
           <h2 style={{ margin: 0, fontSize: 22 }}>Open a dump to start tuning</h2>
           <p style={{ color: C.textMed, maxWidth: 520, lineHeight: 1.6, margin: "10px 0 20px" }}>
-            Samson needs a full 1 MB read of your ECU: make one in the Read tab, or open one from a bench
-            programmer. If the ECU was flashed after that read, open a newer 32 KB backup right after it. Your
+            Open a read of your ECU: all 1 MB of it, or only its calibration. Make one in the Read tab, or use one from a
+            bench programmer. If the ECU was flashed after a full read, open a newer 32 KB backup right after it. Your
             files are never changed: edits are kept separately.
           </p>
           <button style={S.primary} disabled={tune.busy !== null || cableBusy} onClick={() => void tune.openDump()}>
@@ -477,14 +477,15 @@ function BuildBar({ dump, tune, cableBusy, hint }: { dump: Dump; tune: Tune; cab
   const changes = describeEdits(dump, edits);
   let status = hint;
   if (dump.build_blocker) status = dump.tables.length > 0 ? `${dump.build_blocker} You can look around and edit, but not build.` : dump.build_blocker;
+  else if (tune.unanswered) status = `Edited: ${changes}. Before you build this, confirm in Codes that you may switch emissions codes off.`;
   else if (changes) status = `Edited: ${changes}.`;
   return (
     <div style={S.buildBar}>
       <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-        <span style={{ flex: 1, color: dump.build_blocker ? C.orangeLight : C.textMed, fontSize: 13 }}>{status}</span>
+        <span style={{ flex: 1, color: dump.build_blocker || tune.unanswered ? C.orangeLight : C.textMed, fontSize: 13 }}>{status}</span>
         <button
           style={S.primary}
-          disabled={changes === "" || busy !== null || cableBusy || dump.build_blocker !== null}
+          disabled={changes === "" || busy !== null || cableBusy || dump.build_blocker !== null || tune.unanswered}
           onClick={() => void tune.build()}
         >
           {busy === "building" ? "Building…" : "Build tuned files"}
@@ -508,17 +509,22 @@ function Built({ image, hasBackup }: { image: FlashImage; hasBackup: boolean }):
             <dd style={S.file}>{image.sa3.file} <span style={{ color: C.textMed }}>CRC {image.sa3.crc}</span></dd>
           </>
         )}
-        <dt>Full 1 MB image</dt>
-        <dd style={S.file}>
-          {image.full.file}{" "}
-          <span style={{ color: C.textMed }}>
-            {image.full.order === "swapped" ? "bench byte order, like your dump" : "ECU byte order, like your dump"}
-          </span>
-        </dd>
+        {image.full && (
+          <>
+            <dt>Full 1 MB image</dt>
+            <dd style={S.file}>
+              {image.full.file}{" "}
+              <span style={{ color: C.textMed }}>
+                {image.full.order === "swapped" ? "bench byte order, like your dump" : "ECU byte order, like your dump"}
+              </span>
+            </dd>
+          </>
+        )}
       </dl>
       <div style={{ color: C.textMed }}>
-        Saved next to your dump. You don’t need these files to flash with Samson: the Flash tab builds on what is in the
-        ECU at that moment.
+        {image.full
+          ? "Saved next to your dump. You don’t need these files to flash with Samson: the Flash tab builds on what is in the ECU at that moment."
+          : "Saved next to your dump: the 32 KB from 0x8000 on, for a tool that writes just those. There is no full image, because the ECU’s software was not read."}
       </div>
       {image.sa3 && !hasBackup && (
         <p style={{ margin: "6px 0 0", maxWidth: 820 }}>

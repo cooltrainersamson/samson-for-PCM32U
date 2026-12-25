@@ -182,6 +182,8 @@ def cmd_locate(args) -> None:
     blocker = None
     if problem:
         blocker = f"{problem.message[0].upper()}{problem.message[1:]}."
+    elif dump.only_calibration and not tables:
+        blocker = "Samson has not seen this ECU's software version in a full read yet, so it can't tell where the tables are."
     elif tabledefs.find_comp_slot(img) is None:
         blocker = "No proven-safe place for the checksum correction was found in this ECU."
     who = image.identity(img)
@@ -191,11 +193,12 @@ def cmd_locate(args) -> None:
         "ecu_id": who.ecu_id, "cal_text": who.cal_text, "vehicle": who.vehicle, "options": who.options,
         "software": who.software, "known": who.software in tabledefs.KNOWN_SOFTWARE if who.software else None,
         "manual": tabledefs.is_manual(img),
+        "only_calibration": dump.only_calibration,
         "damage": _told(problem),
         "build_blocker": blocker, "missing": [{"title": title, "why": why} for title, why in missing.items()],
         "tables": [_table_json(img, t) for t in tables],
-        "codes": [{"name": c.name, "on": c.on, "lock": dtc.why_locked(c.pcode), "manual_swap": c.pcode in dtc.MANUAL_SWAP}
-                  for c in dtc.enumerate_dtcs(img)],
+        "codes": [{"name": c.name, "on": c.on, "lock": dtc.why_locked(c.pcode), "manual_swap": c.pcode in dtc.MANUAL_SWAP,
+                   "emissions": dtc.EMISSIONS.get(c.pcode)} for c in dtc.enumerate_dtcs(img)],
     })
     EM.phase("locate", "ok", f"{len(tables)} of {len(tabledefs.DEFS)} calibration tables verified")
 
@@ -222,23 +225,25 @@ def cmd_build_image(args) -> None:
     """OFFLINE: baseline dump (with args.sa3, a newer SA3 read, on top if given) + cell edits
     {table,row,col,value} -> checksum-clean files.
 
-    Always writes the full 1 MB image (same byte order as the baseline). Also writes the 32 KB SA3
-    payload the cable flasher takes, but ONLY when every changed byte, checksum word included, is
-    inside SA3. The files are read back from disk and compared before success is reported. The
-    baseline is never modified."""
+    Always writes the full 1 MB image (same byte order as the baseline), unless the baseline has only the
+    calibration. Also writes the 32 KB SA3 payload the cable flasher takes, but ONLY when every changed byte,
+    checksum word included, is inside SA3. The files are read back from disk and compared before success is
+    reported. The baseline is never modified. args.responsible: see image.build()."""
     dump = _dump_the_edits_were_made_on(args.get("baseline"), args.get("sa3"), args.get("sha256"))
     edits = args.get("edits") or []
     EM.phase("edit", "running", f"building from {len(edits)} edited cell(s)")
-    img, tuned = dump.data, image.build(dump.data, edits)
+    img, tuned = dump.data, image.build(dump.data, edits, args.get("responsible") is True)
     # The name carries the content's fingerprint, so an older tune can't pass for this one.
     stem = os.path.join(args.get("out_dir") or os.path.dirname(dump.path),
                         f"{_stem(dump.path)}.tune-{hashlib.sha256(tuned.data).hexdigest()[:8]}")
     full_path, sa3_path = stem + ".full.bin", stem + ".sa3.bin"
-    _save(full_path, image.swap(tuned.data) if dump.swapped else tuned.data)
+    if not dump.only_calibration:            # an image without software would kill the ECU of whoever writes it on the bench
+        _save(full_path, image.swap(tuned.data) if dump.swapped else tuned.data)
     if tuned.sa3_only:
         _save(sa3_path, tuned.sa3)
     EM.result("edit", "flash_image", {
-        "full": {"path": full_path, "file": os.path.basename(full_path), "order": dump.order},
+        "full": None if dump.only_calibration else
+                {"path": full_path, "file": os.path.basename(full_path), "order": dump.order},
         "sa3": {"path": sa3_path, "file": os.path.basename(sa3_path),
                 "crc": f"0x{image.crc32(tuned.sa3):08X}"} if tuned.sa3_only else None,
         "changed_cells": tuned.changed_cells, "changed_bytes": len(tuned.changed),
@@ -410,7 +415,25 @@ def cmd_dump(args) -> None:
         EM.warning("the ECU's own checksum does not come out right on this read. Its software may have been "
                    "changed without correcting it", phase="dump")
     EM.result("dump", "dump_saved", {"path": path, "file": os.path.basename(path), "checksum_ok": good,
-                                     "sha256": hashlib.sha256(img).hexdigest(), "name": s.identity.name})
+                                     "sha256": hashlib.sha256(img).hexdigest(), "name": s.identity.name, "only_calibration": False})
+
+
+@live_command("Read the calibration", "dump")
+def cmd_read_calibration(args) -> None:
+    """LIVE, changes nothing: the 96 KB of the calibration to args.path, through the ECU's own software. That is slow,
+    but every cable can do it, and it takes no flash program."""
+    path = _new_file(args)
+    s = _enter("calibration")
+    img = s.read_slowly()
+    good = image.sums_ok(img)
+    _save(path, img[image.CAL[0]:image.CAL[1]], keep=True)
+    _leave()
+    if not good:
+        EM.warning("the calibration's own checksum does not come out right on this read. Some of it was read wrong, or it was "
+                   "changed without correcting the checksum", phase="dump")
+    EM.result("dump", "dump_saved", {"path": path, "file": os.path.basename(path), "checksum_ok": good,
+                                     "sha256": hashlib.sha256(img).hexdigest(), "only_calibration": True,
+                                     "name": (s.identity if s.identity.ecu_id else image.identity(img)).name})
 
 
 @live_command("Back up the calibration", "backup")
@@ -445,8 +468,13 @@ def cmd_flash_stage(args) -> None:
     sector, verified. The calibration the ECU runs on is not touched.
 
     args: path, sa3_path, sha256 of the open dump, and either edits [{table,row,col,value}] or image, a
-    calibration file to put back as it is. See image.for_ecu() for how edits meet what is in the ECU."""
+    calibration file to put back as it is. See image.for_ecu() for how edits meet what is in the ECU, and image.build()
+    for args.responsible."""
     dump = _dump_the_edits_were_made_on(args.get("path"), args.get("sa3_path"), args.get("sha256"))
+    if dump.only_calibration:
+        raise Problem("the open file has only the calibration of this ECU", why="Samson needs a full read of an ECU before it "
+                      "flashes it. That is the way back if something goes wrong",
+                      fix="read the whole ECU and open that file. A tune you saved fits there too")
     if not image.sums_ok(dump.data):
         raise Problem("this dump fails the ECU's own checksum", why="without a good full read there is no way back "
                       "if something goes wrong", fix="read the whole ECU first and open that dump")
@@ -477,7 +505,7 @@ def cmd_flash_stage(args) -> None:
     if restoring:
         new = _calibration_file(restoring, now, s.identity)
     else:
-        made = image.for_ecu(now, dump.data, args.get("edits") or [])
+        made = image.for_ecu(now, dump.data, args.get("edits") or [], args.get("responsible") is True)
         if not made.tuned.sa3_only:
             raise Problem("some of these changes are outside the part the cable can write",
                           fix="build the files instead and write the full image with a bench programmer")
@@ -496,12 +524,13 @@ def cmd_flash_stage(args) -> None:
         # Where the ECU had moved on from the dump, and what becomes of it. Normally nothing.
         "kept_bytes": made.kept if made else 0,
         "reset_cells": made.reset_cells if made else 0, "reset_in": list(made.reset_in) if made else [],
+        "emissions_off": image.emissions_off(dump.data, args.get("edits") or []) if made else [],
     })
     _tell(busy=True)
 
 
 def _calibration_file(path: str | None, now: bytes, who: image.Identity) -> bytes:
-    """A calibration to put back as it is: a 32 KB backup, or the one inside a full dump."""
+    """A calibration to put back as it is: a 32 KB backup, or the one inside a full dump or a read of the calibration."""
     if not path:
         return b""
     raw = image.read_file(path)
@@ -510,9 +539,11 @@ def _calibration_file(path: str | None, now: bytes, who: image.Identity) -> byte
         if image.identity(full).one_ecu != who.one_ecu:
             raise Problem(f"the file {os.path.basename(path)} is from another ECU", fix="choose a file from this ECU")
         raw = full[SA3[0]:SA3[1]]
+    elif len(raw) == image.CAL_SIZE:
+        raw = raw[:SA3_SIZE]                 # that what follows fits this ECU too is what its checksum will say
     if len(raw) != SA3_SIZE:
         raise Problem(f"the file {os.path.basename(path)} is not a calibration backup",
-                      why=f"it has {len(raw):,} bytes; a backup has 32,768 and a full dump 1,048,576")
+                      why=f"it has {len(raw):,} bytes; a backup has 32,768, a read of the calibration 98,304 and a full dump 1,048,576")
     if not image.cal_ok(image.with_sa3(now, raw)):
         raise Problem(f"the file {os.path.basename(path)} does not fit this ECU",
                       why="with it, the calibration would fail the ECU's own checksum",
@@ -632,6 +663,7 @@ COMMANDS = {
     "probe-cable": cmd_probe_cable,
     "identify": cmd_identify,
     "dump": cmd_dump,
+    "read-calibration": cmd_read_calibration,
     "backup": cmd_backup,
     "flash-stage": cmd_flash_stage,
     "flash-commit": cmd_flash_commit,

@@ -10,8 +10,9 @@ Samson reads and writes the ECU with a small program that it loads into the ECU'
 | When does Samson use it? | If you have the file and put it in this folder | Only if you ask for it |
 | Can it read over an OBDLink? | No. It has only ever run at the high bus speed, which an OBDLink doesn't have | Yes. It works at both speeds. Samson never flashes at the normal one |
 
-Without either of them, Samson can test the cable, identify an ECU, tune a dump that another tool made, switch trouble
-codes and build files for a bench programmer or another cable tool. It can't read an ECU or write to one.
+Without either of them, Samson can test the cable, identify an ECU, read its calibration by asking the ECU's own software,
+tune that, switch trouble codes and build files for a bench programmer or another cable tool. It can't read a whole ECU
+or write to one.
 
 Samson only uses the exact versions whose SHA-256 is in `PROVEN` in `../pcm_tuner/live.py`. `npm run pack` makes an app
 with the first one for your own use; the installers that `npm run dist:mac` and the like make contain neither.

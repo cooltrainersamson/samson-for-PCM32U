@@ -1,29 +1,31 @@
 import { describe, expect, it } from "vitest";
 import {
-  NEW_HISTORY,
-  NO_EDITS,
-  TuneError,
   applyOp,
   applyTune,
   axisPositions,
   codeIsOn,
   commit,
   describeEdits,
+  type Dump,
   editCount,
   editRows,
+  emissionsOff,
+  NEW_HISTORY,
+  NO_EDITS,
   parseTune,
   pasteTsv,
+  type Rect,
   redo,
   serializeTune,
   snap,
   switchCodes,
+  switchControl,
+  ticks,
   toTsv,
+  TuneError,
+  type TuneTable,
   undo,
   valueAt,
-  type Dump,
-  type Rect,
-  type TuneTable,
-  ticks,
 } from "./tune";
 
 // Counts of 1/256. The row axis is unevenly spaced, like one of the ECU's throttle axes.
@@ -76,15 +78,16 @@ const dump: Dump = {
   software: "SWI15V05D4",
   known: true,
   manual: false,
+  only_calibration: false,
   damage: null,
   build_blocker: null,
   missing: [],
   tables: [spark, air],
   codes: [
-    { name: "P0724", on: true, lock: null, manual_swap: true },
-    { name: "P1850", on: true, lock: null, manual_swap: true },
-    { name: "P0601", on: true, lock: "the ECU's check on itself", manual_swap: false },
-    { name: "P0410", on: false, lock: null, manual_swap: false },
+    { name: "P0724", on: true, lock: null, manual_swap: true, emissions: null },
+    { name: "P1850", on: true, lock: null, manual_swap: true, emissions: null },
+    { name: "P0601", on: true, lock: "the ECU's check on itself", manual_swap: false, emissions: null },
+    { name: "P0410", on: false, lock: null, manual_swap: false, emissions: null },
   ],
 };
 const all: Rect = { r0: 0, c0: 0, r1: 2, c1: 3 };
@@ -228,6 +231,36 @@ describe("tune files", () => {
 });
 
 const cell = (r: number, c: number): Rect => ({ r0: r, c0: c, r1: r, c1: c });
+
+describe("emissions codes", () => {
+  const rear: TuneTable = { ...air, name: "rear_o2", title: "Rear oxygen sensors: used from", lo: -40, hi: 200, step: 1 / 128, cols: 1, col_axis: [""], cells: [[50]] };
+  const code = (name: string, emissions: "rear_o2" | "catalyst" | null) => ({ name, on: true, lock: null, manual_swap: false, emissions });
+  const us: Dump = { ...dump, tables: [spark, rear], codes: [...dump.codes, code("P0137", "rear_o2"), code("P0140", "rear_o2"), code("P0420", "catalyst")] };
+
+  it("go off together with the correction by the rear sensors, as Isuzu does it", () => {
+    const off = switchControl(us, NO_EDITS, "rear_o2", false);
+    expect(off).toEqual({ "P0137:0:0": 0, "P0140:0:0": 0, "rear_o2:0:0": 200 });
+    expect(switchControl(us, off, "rear_o2", true)).toEqual({});
+    expect(switchControl(us, NO_EDITS, "catalyst", false)).toEqual({ "P0420:0:0": 0 });
+    expect(switchControl({ ...us, tables: [] }, NO_EDITS, "rear_o2", false)).toEqual({ "P0137:0:0": 0, "P0140:0:0": 0 });
+  });
+
+  it("are counted, so that somebody can answer for them", () => {
+    const edits = switchControl(us, switchCodes(NO_EDITS, dump.codes, false), "rear_o2", false);
+    expect(emissionsOff(us, edits)).toEqual(["P0137", "P0140"]);
+    expect(describeEdits(us, edits)).toBe("1 cell in 1 table, 4 trouble codes off, 2 of them for emissions");
+    expect(describeEdits(us, switchControl(us, NO_EDITS, "catalyst", false))).toBe("1 trouble code off, all for emissions");
+    expect(emissionsOff(us, NO_EDITS)).toEqual([]);
+    const offAlready = { ...us, codes: us.codes.map((c) => ({ ...c, on: false })) };
+    expect(emissionsOff(offAlready, NO_EDITS)).toEqual([]);
+  });
+
+  it("travel in a tune file, which does not say that anybody answered for them", () => {
+    const text = serializeTune(us, switchControl(us, NO_EDITS, "catalyst", false));
+    expect(text).not.toMatch(/responsib/i);
+    expect(emissionsOff(us, applyTune(us, parseTune(text)))).toEqual(["P0420"]);
+  });
+});
 
 describe("trouble codes", () => {
   it("switches codes off and back on, but not locked ones or ones that were off", () => {

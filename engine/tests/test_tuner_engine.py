@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from pcm_tuner import bridge, checksum, dtc, formats, image, tabledefs
+from pcm_tuner import bridge, checksum, dtc, formats, image, layouts, tabledefs
 from tests import dumps
 
 DNYY, DSPX, DJTF, DNBN, DLYW = (dumps.path(f"{name}.bin") for name in ("DNYY", "DSPX", "DJTF", "DNBN", "DLYW"))
@@ -19,7 +19,9 @@ Y2000 = dumps.path("dead-line.bin")                 # address line A12
 GLITCHES = dumps.path("twice.bin")                  # 89 blocks of 256 bytes
 DJTF_SA3 = dumps.path("DJTF.sa3.bin")
 HEALTHY = (DNYY, DSPX, DJTF, DNBN, PATCHED)         # all in CPU byte order
-EVERY = (*HEALTHY, DLYW, *(dumps.path(f"{name}.bin") for name in ("DPYX", "axiom", "DHYW")))
+DPYX, AXIOM, DHYW = (dumps.path(f"{name}.bin") for name in ("DPYX", "axiom", "DHYW"))
+EVERY = (*HEALTHY, DLYW, DPYX, AXIOM, DHYW)
+SLOW = dumps.path("DNYY-slow.bin")
 
 #: Codes that a manual swap switches off, checked by hand: where DJTF has the first byte of each, and what is in it.
 #: DNYY has them 0x50 further on.
@@ -127,7 +129,7 @@ class Tables(EngineCase):
     def test_where_dnyy_has_them(self):
         self.assertEqual({t["name"]: t["addr"] for t in self.open(DNYY)[0]["tables"]}, {
             "maf": 0x82D2, "maf_trim": 0x91EC, "air_model": 0x95DC, "air_model_iat": 0x95B0, "map_model": 0x8844,
-            "afr_open": 0xA414, "afr_open_ect": 0xA5F2, "spark_main": 0xBF5C, "spark_ect": 0xC3FC, "spark_iat": 0xC32C,
+            "afr_open": 0xA414, "afr_open_ect": 0xA5F2, "rear_o2": 0xB2C6, "spark_main": 0xBF5C, "spark_ect": 0xC3FC, "spark_iat": 0xC32C,
             "spark_idle": 0xBE3A, "spark_idle_ect": 0xBE64, "pe_afr": 0xA72C, "pe_ect": 0xA860, "pe_throttle": 0xA6FC,
             "pe_delay": 0xA6C4, "pe_skip": 0xA6D4, "pe_rpm": 0xA6C0, "rev_limit": 0xAA52, "speed_limit": 0xAA56,
             "idle_gear": 0x9B14, "idle_load": 0x9B38, "idle_park": 0x9B5C, "inj_flow": 0xA33E, "inj_volts": 0xB690,
@@ -360,22 +362,23 @@ class DamagedReads(EngineCase):
             self.assertFalse(image.sums_ok(read(self.variant(DNYY, empty))))
 
     def test_blocks_that_came_twice(self):
-        self.assertEqual(self.problem(GLITCHES, 26), ("parts of this read are missing",
+        self.assertEqual(self.problem(GLITCHES, len(tabledefs.DEFS)), ("parts of this read are missing",
                          "22 KB only repeat what comes just before, which a good read never does"))
 
     def test_blank_parts(self):
-        self.assertEqual(self.problem(PARTIAL, 22), ("parts of this read are missing",
+        self.assertEqual(self.problem(PARTIAL, 23), ("parts of this read are missing",
                          "306 KB that the ECU's own checksum covers are blank"))
 
     def test_a_few_wrong_bytes(self):
         for addr, which in ((0x9000, "Its calibration fails and its software passes"), (0x40000, "Its software fails and its calibration passes")):
-            message, why = self.problem(self.variant(DNYY, {addr: read(DNYY)[addr] ^ 1}), 26)
+            message, why = self.problem(self.variant(DNYY, {addr: read(DNYY)[addr] ^ 1}), len(tabledefs.DEFS))
             self.assertEqual(message, "this read fails the ECU's own checksum")
             self.assertIn(which, why)
 
     def test_a_read_without_the_list_of_checksums(self):
         list_at = checksum.find_checksum_dir(read(DNYY))[0]
-        self.assertEqual(self.problem(self.variant(DNYY, dict.fromkeys(range(list_at, list_at + 0x40), 0)), 26)[0], "this read can't be checked")
+        self.assertEqual(self.problem(self.variant(DNYY, dict.fromkeys(range(list_at, list_at + 0x40), 0)), len(tabledefs.DEFS))[0],
+                         "this read can't be checked")
 
     def test_a_file_with_nothing_but_the_right_start(self):
         self.assertEqual(self.problem(self.variant(DNYY, dict.fromkeys(range(8, 0x100000), 0xFF)), 0)[0], "this read can't be checked")
@@ -383,6 +386,106 @@ class DamagedReads(EngineCase):
     def test_good_reads_are_not_accused(self):
         for path in EVERY:
             self.assertIsNone(image.damage(image.read_dump(path).data))
+
+
+class OnlyTheCalibration(EngineCase):
+    """The 96 KB that every cable can read. The software, by whose code everything else is found, is not in there."""
+
+    def calibration(self, path: str, changes: dict[int, int] = {}) -> str:
+        data = bytearray(image.read_dump(path).data)
+        for addr, byte in changes.items():
+            data[addr] = byte
+        out = os.path.join(self.tmp.name, f"{os.path.basename(path)[:4]}.cal.bin")
+        with open(out, "wb") as f:
+            f.write(data[0x8000:0x20000])
+        return out
+
+    def test_the_known_layouts_are_what_the_code_says(self):
+        names = {token[1:] for line in tabledefs.CODE for token in line.split() if token[0] == "@"}
+        seen = set()
+        for path in EVERY:
+            with self.subTest(os.path.basename(path)):
+                img = image.read_dump(path).data
+                known = layouts.named(image.identity(img))
+                seen.add(known.end)
+                found, _ = tabledefs._from_code(img)
+                self.assertEqual(known.places, {name: found[name] for name in names})
+                self.assertEqual([known.codes[0] + 4 * i for i in range(known.codes[1])],
+                                 sorted(a for c in dtc.enumerate_dtcs(img) for a in c.addrs))
+                self.assertEqual((image.cal_range(img), tabledefs._spare_map(img)), ((0x8000, known.end), known.spare))
+                self.assertEqual(len(img[:0x20000].rstrip(b"\xff")), known.end, "it ends where its checksum does, and then it is blank")
+        self.assertEqual(seen, {known.end for known in layouts.KNOWN.values()})
+        # The Opel's software was never read completely. But what there is of it agrees, and it has the number that DHYW has.
+        img = image.read_dump(PARTIAL).data
+        known, (found, _) = layouts.named(image.identity(img)), tabledefs._from_code(img)
+        self.assertEqual({name: at for name, at in found.items() if known.places.get(name, at) != at}, {})
+        self.assertGreater(len(found.keys() & known.places.keys()), 20)
+
+    def test_it_shows_the_same_as_a_full_read(self):
+        for path in EVERY:
+            with self.subTest(os.path.basename(path)):
+                full, _ = self.open(path)
+                cal, _ = self.open(self.calibration(path))
+                self.assertEqual((full["only_calibration"], cal["only_calibration"]), (False, True))
+                for what in ("tables", "missing", "codes", "vehicle", "options", "software", "known", "manual", "damage", "build_blocker"):
+                    self.assertEqual(cal[what], full[what], what)
+
+    def test_a_tune_is_the_same_as_on_a_full_read(self):
+        for path in (DNYY, DSPX, DJTF):
+            edits = [("spark_main", 20, 5, 30), ("maf", 32, 0, 100), ("P0565", 0, 0, 0)]
+            full, _ = self.build(path, *edits)
+            cal, _ = self.build(self.calibration(path), *edits)
+            self.assertEqual(read(cal["sa3"]["path"]), read(full["sa3"]["path"]))
+            self.assertEqual((cal["changed_cells"], cal["changed_bytes"], cal["comp"]), (full["changed_cells"], full["changed_bytes"], full["comp"]))
+            self.assertIsNone(cal["full"], "without its software, a full image would kill an ECU")
+        self.assertEqual([f for f in os.listdir(self.tmp.name) if ".cal." in f and "full" in f], [])
+
+    def test_a_newer_backup_on_top(self):
+        dump, _ = self.open(DJTF_SA3, onto=self.calibration(DJTF))
+        self.assertEqual((dump["file"], dump["build_blocker"], dump["only_calibration"]), ("DJTF.cal.bin + DJTF.sa3.bin", None, True))
+        self.assertIn("does not fit", self.open(DJTF_SA3, onto=self.calibration(DNYY))[1])
+
+    def test_what_was_read_from_a_car(self):
+        """Four bytes at a time, by the ECU's own software, in April 2026. That tool made a file of 1 MB of it."""
+        self.assertEqual(read(SLOW)[0x8000:0x20000], read(DNYY)[0x8000:0x20000], "every byte is right")
+        slow, full = self.open(SLOW)[0], self.open(DNYY)[0]
+        self.assertTrue(slow["only_calibration"])
+        self.assertEqual((slow["tables"], slow["codes"], slow["damage"]), (full["tables"], full["codes"], None))
+
+    def test_software_that_samson_has_not_seen(self):
+        # SWI15V05D4 becomes SWI1055VD4, which leaves the checksum right.
+        at = read(DNYY).index(b"SWI15V05D4", 0x18000)
+        img = read(DNYY)
+        path = self.calibration(DNYY, dict(zip(range(at + 4, at + 8), img[at + 6:at + 8] + img[at + 4:at + 6])))
+        dump, _ = self.open(path)
+        self.assertEqual((dump["software"], dump["known"], dump["damage"], dump["tables"], dump["codes"]), ("SWI1055VD4", False, None, [], []))
+        self.assertIn("has not seen this ECU's software version", dump["build_blocker"])
+        self.assertEqual({m["why"] for m in dump["missing"]},
+                         {"this read has only the calibration, and Samson has not seen its software version in a full read yet"})
+        self.assertIn("is not verified", self.build(path, ("spark_main", 20, 5, 30))[1])
+        broken = self.calibration(DNYY, {at + 4: 0x30, 0x9000: img[0x9000] ^ 1})
+        self.assertEqual(self.open(broken)[0]["damage"]["message"], "this read fails the calibration's own checksum")
+
+    def test_a_read_that_went_wrong(self):
+        for addr in (0x8000, 0x934C, 0x18A46):
+            path = self.calibration(DNYY, {addr: read(DNYY)[addr] ^ 4})
+            dump, _ = self.open(path)
+            self.assertEqual(dump["damage"]["message"], "this read fails the calibration's own checksum")
+            self.assertEqual(self.build(path, ("spark_main", 20, 5, 30))[1], dump["damage"]["message"])
+
+    def test_something_else_of_that_size(self):
+        path = os.path.join(self.tmp.name, "other.bin")
+        for data in (bytes(0x18000), b"\xff" * 0x18000, read(DNYY)[0x40000:0x58000]):
+            with open(path, "wb") as f:
+                f.write(data)
+            self.assertEqual(self.open(path)[1], "this does not look like the calibration of a PCM-32U")
+
+    def test_it_is_not_enough_to_flash(self):
+        path = self.calibration(DJTF)
+        dump, _ = self.open(path)
+        self.events.clear()
+        self.assertFalse(bridge.cmd_flash_stage(1, dict(path=path, sha256=dump["sha256"], edits=[])))
+        self.assertEqual([e["message"] for e in self.events if e["type"] == "error"], ["the open file has only the calibration of this ECU"])
 
 
 class NewerCalibration(EngineCase):
@@ -557,10 +660,66 @@ class TroubleCodes(EngineCase):
 
     def test_what_can_not_be_switched(self):
         for name, value, message in (("P0601", 0, "P0601 can't be switched off"), ("P1271", 0, "P1271 can't be switched off"),
-                                     ("P0420", 0, "P0420 can't be switched off"), ("P0724", 0.5, "P0724 can only be on or off"),
+                                     ("P0102", 0, "P0102 can't be switched off"), ("P0300", 0, "P0300 can't be switched off"),
+                                     ("P0420", 0.5, "P0420 can only be on or off"), ("P0724", 0.5, "P0724 can only be on or off"),
                                      ("P0410", 1, "P0410 is off in this calibration and can't be switched on here")):
-            self.assertEqual(self.build(DJTF, (name, 0, 0, value))[1], message)
+            self.assertEqual(self.build(DJTF, (name, 0, 0, value), responsible=True)[1], message)
         self.assertEqual(self.build(DJTF, ("P0724", 0, 0, 1))[1], "every edit equals the value already in the dump")
+
+    def test_why_the_others_stay_on(self):
+        why = {c["name"]: c["lock"] for c in self.open(AXIOM)[0]["codes"] if c["on"] and c["lock"]}
+        relied_on = "the ECU relies on it to keep the engine running safely when that part fails"
+        for name in ("P0101", "P0102", "P0108", "P0113", "P0118", "P0131", "P0206", "P0356", "P0502", "P1154"):
+            self.assertEqual(why[name], relied_on, name)
+        self.assertEqual({why[f"P{p:04X}"] for p in dtc._IMMOBILIZER}, {"belongs to the immobilizer"})
+        self.assertEqual({why[name] for name in ("P0171", "P0300", "P0325", "P0336", "P1171")}, {"warns of trouble with the engine itself"})
+
+
+class Emissions(EngineCase):
+    """Codes that the law may forbid to switch off, so somebody has to answer for it."""
+
+    OFF_OUTSIDE_US = set(dtc.EMISSIONS) - set(dtc.CONTROLS["egr"]) - {0x0444, 0x0445}
+
+    def test_most_of_them_are_what_the_factory_did_for_other_markets(self):
+        codes = lambda path: {c.pcode: c for c in dtc.enumerate_dtcs(image.read_dump(path).data)}
+        on = lambda path: {p for p, c in codes(path).items() if c.on}
+        self.assertEqual([image.identity(image.read_dump(p).data).cal_text[-5:-2] for p in (DNBN, DLYW)], ["DOM", "DOM"])
+        everywhere_in_the_us = on(DNYY) & on(DJTF) & on(AXIOM)
+        others = everywhere_in_the_us - on(DNBN) - on(DLYW) - set(dtc.MANUAL_SWAP)
+        self.assertEqual(others, self.OFF_OUTSIDE_US | set(dtc._IMMOBILIZER) & everywhere_in_the_us)
+        self.assertEqual({b for path in (DNBN, DLYW) for p in self.OFF_OUTSIDE_US for b in codes(path)[p].first}, {0})
+        for path in EVERY:                                      # and nobody else has any of them off, but one that DHYW has
+            if path not in (DNBN, DLYW):
+                self.assertLessEqual(set(dtc.EMISSIONS) - on(path), {0x0456} if path == DHYW else set())
+
+    def test_the_factory_also_stopped_the_correction_by_the_rear_sensors(self):
+        for path in EVERY:
+            self.assertEqual(self.cell(image.read_dump(path).data, "rear_o2", 0, 0), 200 if path in (DNBN, DLYW) else 50)
+
+    def test_only_for_somebody_who_answers_for_it(self):
+        edits = [("P0420", 0, 0, 0), ("P0401", 0, 0, 0), ("P0724", 0, 0, 0), ("spark_main", 20, 5, 30)]
+        for args in ({}, {"responsible": False}, {"responsible": "yes"}, {"responsible": 1}):
+            built, error = self.build(DNYY, *edits, **args)
+            self.assertIsNone(built)
+            self.assertEqual(error, "this tune switches emissions codes off: P0401, P0420")
+        self.assertEqual([f for f in os.listdir(self.tmp.name)], [])
+        built, _ = self.build(DNYY, *edits, responsible=True)
+        img = read(built["full"]["path"])
+        self.assertClean(img)
+        before, after = ({c.pcode: c.on for c in dtc.enumerate_dtcs(x)} for x in (read(DNYY), img))
+        self.assertEqual({p for p in before if before[p] != after[p]}, {0x0401, 0x0420, 0x0724})
+        # A tune without any is nobody's business.
+        self.assertIsNotNone(self.build(DNYY, ("P0724", 0, 0, 0))[0])
+        self.assertIsNotNone(self.build(DNYY, ("P0420", 0, 0, 1), ("spark_main", 20, 5, 30))[0])
+        self.assertIsNotNone(self.build(DNBN, ("P0420", 0, 0, 0), ("spark_main", 20, 5, 30))[0], "it is off there already")
+
+    def test_all_of_them_at_once(self):
+        for path in (DNYY, DJTF, AXIOM):
+            built, _ = self.build(path, *[(f"P{p:04X}", 0, 0, 0) for p in dtc.EMISSIONS], ("rear_o2", 0, 0, 200), responsible=True)
+            self.assertEqual((built["changed_cells"], len(dtc.EMISSIONS)), (32, 31))
+            img = read(built["full"]["path"])
+            self.assertFalse(any(c.on for c in dtc.enumerate_dtcs(img) if c.pcode in dtc.EMISSIONS))
+            self.assertIsNotNone(built["sa3"])
 
 
 class SpareSector(EngineCase):

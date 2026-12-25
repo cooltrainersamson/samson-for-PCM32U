@@ -14,8 +14,10 @@ on purpose:
     also one from a session that was cut off, is picked up again.
 
 There are three kinds of cables. The TOPDON X3 does everything. An OBDLink only has the normal bus speed: Samson reads
-over it, with its own flash program, and never flashes. An ELM327 can't even load that program, so the ECU's own software
-is asked who it is. The same is done with any cable if the flash program is not there: see ../flash-program.
+over it, with its own flash program, and never flashes. An ELM327 can't even load that program, because its messages are
+too short. What is left then is what the ECU's own software does by itself: it says who it is, and it hands out its
+calibration, four bytes at a time (read_slowly). The same goes for any cable if there is no flash program: see
+../flash-program.
 """
 from __future__ import annotations
 
@@ -27,13 +29,13 @@ import re
 import sys
 import time
 
-from .image import (FLASH_SIZE, IDENTITY_AREAS, SA3, SA3_SIZE, SPARE, TOLD, Identity, Problem, cal_ok, cal_range,
-                    crc32, identity, read_file, spare_is_free, told_identity, u16, with_sa3)
+from . import layouts
+from .image import (CAL, FLASH_SIZE, IDENTITY_AREAS, SA3, SA3_SIZE, SPARE, TOLD, Identity, Problem, cal_ok, cal_range,
+                    crc32, identity, read_file, spare_is_free, sums_ok, told_identity, u16, with_sa3)
 
 BLOCK = 0x400                       # flash is read in blocks of this, each in one piece or more: see _read_block
 FLASH_CHIP = 0x00012258             # AM29F800BB
 UPPER, LOWER = 0x90000, 0x10000     # the same place, if only half of the flash were mapped
-LOCKOUT_SEED = 0x37D2
 #: The flash program and its loader, byte for byte as they wrote a car in July 2026.
 PROGRAM, LOADER = "flash-program/pcm32u_write_kernel.bin", "flash-program/stage1.bin"
 PROVEN = {
@@ -52,6 +54,10 @@ if os.environ.get("SAMSON_OWN_PROGRAM") == "1" or (
 _QUIET, _NORMAL, _TESTER = (bytes.fromhex(h) for h in ("6cfef02800", "6cfef020", "8cfef03f"))
 _SEED, _KEY = bytes.fromhex("6c10f02701"), bytes.fromhex("6c10f02702")
 _FAST, _FAST_NOW = bytes.fromhex("6cfef0a0"), bytes.fromhex("6cfef0a1")
+
+#: What a slow read had when it was cut off: whose it is, its image, and the blocks that are in it. The next one goes on
+#: from there. Kept until the app closes.
+_cut_off: tuple[Identity, bytearray, set[int]] | None = None
 
 KEEP_POWER = ("Leave the key on and the battery connected. Check both ends of the cable, then choose "
               "Finish the write")
@@ -80,11 +86,11 @@ def unfinished() -> Interrupted:
 def _proven(name: str) -> bytes:
     path = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), name)
     if not os.path.exists(path):
-        raise Problem("this copy of Samson can't read or write an ECU",
+        raise Problem("this copy of Samson can't read a whole ECU or write to one",
                       why="that takes a small program that runs inside the ECU. The one Samson uses is based on PCM "
                           "Hammer's, whose license does not allow passing it on, so it is not included",
-                      fix="you can still identify the ECU, tune a dump that another tool made, and build the files to "
-                          "write with that tool. engine/flash-program/README.md in Samson's source code says more")
+                      fix="you can still read its calibration, tune that, and build the file to write with another tool. "
+                          "engine/flash-program/README.md in Samson's source code says more")
     data = read_file(path)
     if hashlib.sha256(data).hexdigest() != PROVEN[name]:
         raise Problem(f"{os.path.basename(name)} is not the version that was proven "
@@ -94,18 +100,21 @@ def _proven(name: str) -> bytes:
 
 
 def reading_problem(cable) -> Problem | None:
-    """Why this copy of Samson can't read an ECU over this cable, or None. That takes the flash program."""
+    """Why this copy of Samson can't read a whole ECU over this cable, or None. That takes the flash program. The
+    calibration alone can be read over any of them."""
     if not cable.loads:
-        return Problem(f"the {cable.name} can only identify an ECU",
-                       why="to read one, Samson loads a small program into it. That takes longer messages than an ELM327 can send",
-                       fix="use a TOPDON X3" + (" or an OBDLink SX, EX, LX or MX+" if PROGRAM == OWN_PROGRAM else ""))
+        return Problem(f"the {cable.name} can't read a whole ECU",
+                       why="for that, Samson loads a small program into it, which takes longer messages than an ELM327 can send",
+                       fix="read its calibration instead: that has everything a tune changes. For the whole ECU, use a TOPDON X3"
+                           + (" or an OBDLink SX, EX, LX or MX+" if PROGRAM == OWN_PROGRAM else ""))
     if missing := flash_program_problem():
         return missing
     if not cable.fast and PROGRAM != OWN_PROGRAM:
-        return Problem(f"this copy of Samson can only identify an ECU over the {cable.name}",
+        return Problem(f"this copy of Samson can't read a whole ECU over the {cable.name}",
                        why="the adapter only has the normal bus speed, and the flash program in this copy has only ever run at high speed",
-                       fix="use a TOPDON X3, or a copy with Samson's own flash program, which is still on trial. "
-                           "engine/flash-program/README.md in Samson's source code says how to make one")
+                       fix="read its calibration instead: that has everything a tune changes. For the whole ECU, use a TOPDON X3, or a "
+                           "copy with Samson's own flash program, which is still on trial. engine/flash-program/README.md in Samson's "
+                           "source code says how to make one")
     return None
 
 
@@ -124,14 +133,17 @@ class Session:
     reads_battery = True        # until a cable turns out not to answer that
 
     def __init__(self, say, cancelled=lambda: False, needs: str = "read", port: str | None = None, unfinished: bool = False):
-        """`needs`: what it is for: "identity", "read" or "write". `port`: which cable, if not any. `unfinished`: a write
-        was cut off before, and without power this ECU is lost."""
+        """`needs`: what it is for: "identity", "calibration", "read" or "write". The first two take nothing but the ECU's
+        own software. `port`: which cable, if not any. `unfinished`: a write was cut off before, and without power this ECU
+        is lost."""
         self.say, self.cancelled = say, cancelled
         self.needs, self.port, self.unfinished = needs, port, unfinished
         self.t = None
         self.piece = BLOCK                   # bytes that get through in one answer
         self.at_high_speed = False
         self.told = False                    # `identity` is what the ECU's own software told, not what is in its flash
+        self.hush = False                    # leave requests for memory and their answers out of the log
+        self.heard = float("-inf")           # when read_slowly() last told the ECU that somebody is here
         self.battery: float | None = None    # volts at the OBD plug, if the cable can tell
         self.identity: Identity | None = None
         self.resumed = False                 # the kernel was still running from an earlier session
@@ -158,13 +170,14 @@ class Session:
     def _connect(self) -> None:
         say = self.say
         say.phase("connect", "running", "Opening the cable")
-        if self.needs != "identity" and (missing := flash_program_problem()):
+        just_ask = self.needs in ("identity", "calibration")
+        if not just_ask and (missing := flash_program_problem()):
             raise missing
         self._open_cable()
         cant = writing_problem(self.t) if self.needs == "write" else reading_problem(self.t)
-        if cant and self.needs != "identity":
+        if cant and not just_ask:
             raise cant                       # before the ECU is asked anything
-        if not cant and PROGRAM == OWN_PROGRAM:
+        if not cant and PROGRAM == OWN_PROGRAM and self.needs != "calibration":
             say.narrate("connect", "This uses Samson's own flash program, which is still on trial.")
         say.phase("connect", "running", "Asking the ECU to go quiet")
         if not self._goes_quiet():
@@ -178,7 +191,7 @@ class Session:
                 if not self._goes_quiet():
                     raise self._silent()
         say.phase("connect", "ok", "Connected" + (f", battery {self.battery:.1f} V" if self.battery else ""))
-        if cant and not self.resumed:
+        if (cant or self.needs == "calibration") and not self.resumed:
             self._ask_who_it_is()
             return
         if not self.resumed:
@@ -222,11 +235,11 @@ class Session:
             r = self.t.req(question) or self.t.req(question)
             if r and r[:2] == bytes([0x7C, what]) and len(r) > 2 + size:         # its last byte is the check byte
                 told[what] = r[2:-1]
-        if not told:
+        if not told and self.needs == "identity":
             raise Problem("the ECU did not say who it is", why="it may not be a PCM-32U with Isuzu software",
                           fix="turn the key off and on, then try again")
         self.identity, self.told = told_identity(told), True
-        self.say.phase("identify", "ok", self.identity.name)
+        self.say.phase("identify", "ok" if told else "warn", self.identity.name if told else "The ECU did not say who it is")
 
     def _open_cable(self) -> None:
         try:
@@ -260,12 +273,15 @@ class Session:
             while t.remarks:
                 self.say.wire("info", t.remarks.pop(0))
 
+        def hushed(m):
+            return self.hush and m[3:4] in (b"\x23", b"\x63")
+
         def logged(frame, to=1000):
             """Everything on the wire goes through here, so this is where it is written down."""
             if t.dev.dev is None:
                 return None                 # closed after it could not be opened again
             sent = frame[72:72 + int.from_bytes(frame[64:68], "little")] if frame[32] == 0x05 else b""
-            if sent and sent != _TESTER:
+            if sent and sent != _TESTER and not hushed(sent):
                 self.say.wire("tx", _shown(sent))
             try:
                 rx = raw(frame, to)
@@ -274,7 +290,8 @@ class Session:
             log_remarks()
             if rx and frame[32] == 0x04:
                 for m in t.ch.parse_read_reply(rx)["messages"]:
-                    self.say.wire("rx", _shown(m))
+                    if not hushed(m):
+                        self.say.wire("rx", _shown(m))
             return rx
 
         t._raw = logged
@@ -331,18 +348,24 @@ class Session:
         t, say = self.t, self.say
         say.phase("unlock", "running", "Unlocking")
         t.tp()
-        s = t.req(_SEED)
-        if not (s and s[0] == 0x67 and len(s) >= 4):
-            raise Problem("the ECU did not answer the security request", fix="turn the key off and on, then try again")
-        seed = u16(s, 2)
-        if seed == LOCKOUT_SEED:
-            raise Problem("the ECU is refusing security requests for now", why="it does that after wrong keys",
+        not_now = Problem("the ECU is refusing security requests for now", why="it does that after wrong keys",
                           fix="leave the key on, wait a minute and try again")
+        s = t.req(_SEED)
+        if s and len(s) == 4 and s[:3] == b"\x67\x01\x37":         # instead of the two bytes of a seed. The last is the check byte
+            raise not_now
+        if not (s and s[0] == 0x67 and len(s) == 5):
+            raise Problem("the ECU did not answer the security request", fix="turn the key off and on, then try again")
         import seedkey                       # one of the driver's modules
-        u = t.req(_KEY + seedkey.key_for_seed_algo31(seed).to_bytes(2, "big"))
-        if not (u and u[0] == 0x67):
-            raise Problem("the ECU did not accept the key", why="it may not be a PCM-32U with Isuzu software",
-                          fix="wait at least ten seconds before trying again, so it does not lock out")
+        u = t.req(_KEY + seedkey.key_for_seed_algo31(u16(s, 2)).to_bytes(2, "big"))
+        verdict = u[2] if u and u[:2] == b"\x67\x02" else None      # 34: accepted, 35: wrong, 36: wrong again, 37: not now
+        if verdict == 0x37:
+            raise not_now
+        if verdict != 0x34:
+            wrong = verdict in (0x35, 0x36)
+            raise Problem("the ECU did not accept the key", why="it has another one than an ECU gets from its maker. Somebody may have "
+                          "changed it, to keep others from flashing it" if wrong else "it may not be a PCM-32U with Isuzu software",
+                          fix="read its calibration instead. That needs no key, and has everything a tune changes" if wrong else
+                              "wait at least ten seconds before trying again, so it does not lock out")
         t.tp()
         with contextlib.redirect_stdout(io.StringIO()):      # it prints the VIN, if it can read it
             self.K.read_identity(t)          # also proves it is a PCM-32U that answers, before going on
@@ -465,19 +488,113 @@ class Session:
             if attempt % 2 and not self.t.fast and n > 64:
                 self.piece = n // 2          # nobody knows how long an answer each of these adapters passes on
             # Nothing, damaged, or the answer to an earlier question: clear the line and ask again.
-            for _ in range(8):
-                rx = self.t._raw(self.t.ch.build_read_msgs(8, 100), to=250)
-                if not rx or not self.t.ch.parse_read_reply(rx)["messages"]:
-                    break
+            self._clear_the_line()
             self.t.tp()
         raise Problem("the ECU stopped answering", why=f"no good reply for the block at 0x{addr:06X}",
                       fix="check both ends of the cable and that the key is still on, then try again")
+
+    def _clear_the_line(self) -> None:
+        for _ in range(8):
+            rx = self.t._raw(self.t.ch.build_read_msgs(8, 100), to=250)
+            if not rx or not self.t.ch.parse_read_reply(rx)["messages"]:
+                break
 
     def read_all(self) -> bytes:
         self.say.phase("dump", "running", "Reading the whole ECU")
         img = self.read(0, FLASH_SIZE, "dump")
         self.say.phase("dump", "ok", "Read all 1,024 KB")
         return img
+
+    def read_slowly(self) -> bytes:
+        """The calibration, as an image in which everything else is blank. The ECU's own software hands it out (Mode 23):
+        it needs no key for that, nothing is loaded into it, and the messages are short, so any cable can do this. But it
+        takes a question for every four bytes, about 17,000. Other flash it does not hand out: see tests/test_ecu_code.py.
+
+        Behind the calibration the flash is blank. If Samson knows this software, it knows where that begins. If not, it is
+        where a whole KB is blank and the checksum of what is before that comes out right."""
+        global _cut_off
+        say, known = self.say, layouts.named(self.identity)
+        if not self.told:                    # a flash program is still running, and that is quicker
+            say.phase("dump", "running", "Reading the calibration")
+            self.read(*CAL, "dump")
+            say.phase("dump", "ok", "Read the calibration")
+            return self._only_calibration()
+        if known is None:
+            say.narrate("dump", "Samson has not seen this software version in a full read yet. It can read this calibration and "
+                        "check it, but not show the tables in it.")
+        if _cut_off and _cut_off[0] == self.identity and self.identity.serial:
+            self.img, self._have = _cut_off[1:]
+            say.narrate("dump", f"The last read was cut off after {len(self._have)} KB. This one goes on from there.")
+        _cut_off = self.identity, self.img, self._have
+        say.phase("dump", "running", "Reading the calibration")
+        end = known.end if known else 0x19000                # where it is over in most of them
+        before, began = len(self._have), time.time()
+        for a in range(*CAL, BLOCK):
+            if a not in self._have:
+                size = max(end, a + 1) - CAL[0] + BLOCK - 1 >> 10
+                self.img[a:a + BLOCK] = self._ask_for_block(a, size, before, began)
+                self._have.add(a)
+            blank = self.img[a:a + BLOCK].count(0xFF) == BLOCK
+            if a + BLOCK >= known.end if known else a >= SA3[1] and blank and sums_ok(self._only_calibration()):
+                break
+        _cut_off = None
+        say.phase("dump", "ok", "Read the calibration")
+        return self._only_calibration()
+
+    def _only_calibration(self) -> bytes:
+        return b"\xFF" * CAL[0] + bytes(self.img[CAL[0]:CAL[1]]) + b"\xFF" * (FLASH_SIZE - CAL[1])
+
+    def _ask_for_block(self, addr: int, size: int, before: int, began: float) -> bytes:
+        """`size` KB will be read in all, `before` were there when that `began`."""
+        data = b""
+        for at in range(addr, addr + BLOCK, 4):
+            self._check_cancel()
+            if time.monotonic() - self.heard > 2:            # without this, the ECU goes back to normal after five seconds
+                self.t.tp()
+                self.heard = time.monotonic()
+            data += self._ask_for(at)
+            if at % 64 == 60:
+                done = len(self._have) + len(data) / BLOCK
+                left = (time.time() - began) / (done - before) * (size - done)
+                self.say.progress("dump", int(done * BLOCK), size * BLOCK, f"{done:.0f} of {size} KB" + (
+                    f", about {left / 60:.0f} min left" if left >= 90 else f", about {left:.0f} s left" if left >= 5 else ""))
+                if not self.hush:
+                    self.say.wire("info", "and so on. The rest of these is not written down")
+                    self.hush = True
+        return data
+
+    def _ask_for(self, addr: int) -> bytes:
+        """Four bytes of memory. The answer repeats the address, in some ECUs all of it and in others the last two bytes."""
+        question = b"\x6C\x10\xF0\x23" + addr.to_bytes(3, "big") + b"\x01"
+        no = None
+        for attempt in range(8):
+            if attempt == 4 and not self._answers_after_a_fresh_start():
+                break
+            r = self.t.req(question, to=180, tries=4, count=2)
+            if r and r[0] == 0x63 and len(r) in (8, 9) and question[4:7].endswith(r[1:-5]):
+                return r[-5:-1]
+            refused = r and r[:2] == b"\x7F\x23"
+            if refused and no == r[-2]:
+                raise Problem("this ECU does not hand out its calibration", why=f"its own software refuses, with code {no:02X}. The "
+                              "ECUs that Samson knows all do it", fix="please save the report and send it, so that Samson can learn "
+                              "about this one. With a flash program, Samson may still be able to read it over a TOPDON X3 or an OBDLink")
+            no = r[-2] if refused else None
+            self.say.wire("info", f"no good answer for 0x{addr:06X}, asking again")
+            self._clear_the_line()
+        raise Problem("the ECU stopped answering", why=f"no good reply for 0x{addr:06X}. What was read so far is kept",
+                      fix="check both ends of the cable and that the key is still on, then read the calibration again. As long as "
+                          "Samson is open, it goes on where it stopped")
+
+    def _answers_after_a_fresh_start(self) -> bool:
+        """Messages stopped getting through while the ECU runs its own software."""
+        self.t.close()
+        try:
+            self._open_cable()
+        except Problem:
+            return False
+        answers = self._goes_quiet()
+        self.whole = True                    # it ran on its calibration before, and nothing has touched that
+        return answers
 
     def read_calibration(self, phase: str = "backup") -> tuple[int, int]:
         """Read everything the calibration checksum covers into `img`; returns that range."""

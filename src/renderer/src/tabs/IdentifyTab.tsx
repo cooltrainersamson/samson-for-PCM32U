@@ -5,10 +5,17 @@ import { Battery, CantReachEcu, Facts, LiveLayout, LiveSteps, Problems, ui } fro
 import { C, FONT_MONO } from "../tokens";
 import { reasonAgainst, type Run } from "../useRun";
 
-type Read = "identify" | "dump" | "backup";
+type Read = "identify" | "dump" | "read-calibration" | "backup";
 const START: readonly PhaseId[] = ["connect", "unlock", "init", "identify"];
 /** Without the flash program the ECU's own software is asked. Nothing is unlocked or loaded for that. */
 const JUST_ASK: readonly PhaseId[] = ["connect", "identify"];
+const SAVE_AS = {
+  dump: ["Save the full read", ""],
+  "read-calibration": ["Save the calibration", ".cal"],
+  backup: ["Save the calibration backup", ".sa3"],
+} as const;
+const steps = (command: Read, unable: boolean): readonly PhaseId[] =>
+  command === "read-calibration" ? [...JUST_ASK, "dump"] : command === "identify" ? (unable ? JUST_ASK : START) : [...START, command];
 
 export function IdentifyTab({ run, onOpen, canOpenBackup }: {
   run: Run;
@@ -17,15 +24,18 @@ export function IdentifyTab({ run, onOpen, canOpenBackup }: {
   canOpenBackup: boolean;
 }): JSX.Element {
   const { active, command, results } = run.state;
-  const mine = command === "identify" || command === "dump" || command === "backup";
+  const mine = command === "identify" || command === "dump" || command === "read-calibration" || command === "backup";
   const { ecu, dump_saved: dump, backup_saved: backup } = results;
   const unable = reasonAgainst("cant_read", results) !== null;
   const slow = !unable && results.cable_capability?.tier === "VPW_1X";
+  // The way that needs no flash program does not need the ECU's key either.
+  const offerCalibration = unable || run.state.phases.unlock.status === "error" || command === "read-calibration";
 
   const read = async (what: Read): Promise<void> => {
     if (what === "identify") return void (await run.runCommand({ cmd: what }));
-    const name = `${ecu?.ecu_id ?? "ecu"}-${new Date().toLocaleDateString("sv")}${what === "backup" ? ".sa3" : ""}.bin`;
-    const path = await window.samson.pickSavePath(what === "dump" ? "Save the full read" : "Save the calibration backup", name);
+    const [title, ending] = SAVE_AS[what];
+    const name = `${ecu?.ecu_id ?? "ecu"}-${new Date().toLocaleDateString("sv")}${ending}.bin`;
+    const path = await window.samson.pickSavePath(title, name);
     if (path) await run.runCommand({ cmd: what, args: { path } });
   };
   const choice = (what: Read, title: string, label: string, primary: boolean, text: ReactNode): JSX.Element => (
@@ -36,7 +46,7 @@ export function IdentifyTab({ run, onOpen, canOpenBackup }: {
       </div>
       <button
         style={primary ? ui.primary : ui.secondary}
-        disabled={active || (unable && what !== "identify")}
+        disabled={active || (unable && what === "dump")}
         onClick={() => void read(what)}
       >
         {label}
@@ -52,7 +62,13 @@ export function IdentifyTab({ run, onOpen, canOpenBackup }: {
       </p>
       {active && mine ? (
         <>
-          <LiveSteps state={run.state} phases={command === "identify" ? (unable ? JUST_ASK : START) : [...START, command]} />
+          <LiveSteps state={run.state} phases={steps(command, unable)} />
+          {command === "read-calibration" && (
+            <p style={ui.lead}>
+              Leave the key on. If this is cut off or you stop it, read the calibration again: as long as Samson is open, it
+              goes on where it was.
+            </p>
+          )}
           <button style={ui.secondary} onClick={() => void run.cancel()}>Stop</button>
         </>
       ) : (
@@ -61,7 +77,9 @@ export function IdentifyTab({ run, onOpen, canOpenBackup }: {
           {mine && <Problems state={run.state} />}
           {dump && (
             <Saved file={dump.file} ok={dump.checksum_ok} action={<button style={ui.primary} onClick={() => onOpen(dump.path)}>Open it in Tune</button>}>
-              This is your way back if anything goes wrong. Keep a copy somewhere else too.
+              {dump.only_calibration
+                ? "It has everything a tune changes. Keep a copy somewhere else too."
+                : "This is your way back if anything goes wrong. Keep a copy somewhere else too."}
             </Saved>
           )}
           {backup && (
@@ -92,9 +110,10 @@ export function IdentifyTab({ run, onOpen, canOpenBackup }: {
               )}
             </div>
           )}
-          {choice("dump", "Read the whole ECU", "Read ECU…", !dump && !unable, `All 1,024 KB, about ${slow ? "18 minutes over this adapter" : "6 minutes"}. Samson needs one good full read of an ECU before it will flash it.`)}
-          {choice("backup", "Back up the calibration", "Back up…", false, `The 32 KB that a tune changes, in ${slow ? "about two minutes" : "under a minute"}.`)}
-          {choice("identify", "Identify", "Identify", unable, "Which ECU this is and which calibration it runs.")}
+          {offerCalibration && choice("read-calibration", "Read the calibration", "Read calibration…", !dump, "The part with every table and trouble code. Any cable can do this, because the ECU’s own software hands it out, but only four bytes at a time: it takes about 15 to 45 minutes. Connect a battery charger if you can. It is enough to tune the ECU, but not to flash it with Samson.")}
+          {choice("dump", "Read the whole ECU", "Read ECU…", !dump && !offerCalibration, `All 1,024 KB, about ${slow ? "18 minutes over this adapter" : "6 minutes"}. Samson needs one good full read of an ECU before it will flash it.`)}
+          {!unable && choice("backup", "Back up the calibration", "Back up…", false, `The 32 KB that a tune changes, in ${slow ? "about two minutes" : "under a minute"}.`)}
+          {choice("identify", "Identify", "Identify", false, "Which ECU this is and which calibration it runs.")}
         </>
       )}
     </LiveLayout>

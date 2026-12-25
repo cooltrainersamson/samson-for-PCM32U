@@ -10,9 +10,11 @@ import { C, FONT_MONO } from "../tokens";
 import { reasonAgainst, type Run } from "../useRun";
 import type { Tune } from "../useTune";
 
-export function FlashTab({ run, tune, prepared, onPrepare }: {
+export function FlashTab({ run, tune, prepared, onPrepare, onCodes }: {
   run: Run;
   tune: Tune;
+  /** Go to the Codes tab. */
+  onCodes: () => void;
   /** The edits that were prepared, to notice when the tune has changed since. */
   prepared: Edits | null;
   onPrepare: (edits: Edits) => void;
@@ -30,7 +32,7 @@ export function FlashTab({ run, tune, prepared, onPrepare }: {
         path: dump.path,
         sa3_path: dump.sa3_path,
         sha256: dump.sha256,
-        ...(image ? { image } : { edits: editRows(dump, edits) }),
+        ...(image ? { image } : { edits: editRows(dump, edits), responsible: tune.responsible }),
       },
     });
   };
@@ -121,7 +123,7 @@ export function FlashTab({ run, tune, prepared, onPrepare }: {
     );
   } else {
     const changes = dump ? describeEdits(dump, edits) : "";
-    const blocked = !dump || dump.build_blocker !== null || reasonAgainst("cant_write", results) !== null;
+    const blocked = !dump || dump.only_calibration || dump.build_blocker !== null || reasonAgainst("cant_write", results) !== null;
     view = (
       <>
         <h2 style={ui.h2}>Write to the ECU</h2>
@@ -145,10 +147,23 @@ export function FlashTab({ run, tune, prepared, onPrepare }: {
           <div style={ui.card}>
             <Facts rows={[["Dump", dump.file], ["Your tune", changes || "No edits yet"]]} />
             {dump.build_blocker && <p style={{ margin: "12px 0 0", fontSize: 13, color: C.orangeLight }}>{dump.build_blocker}</p>}
+            {dump.only_calibration && (
+              <p style={{ margin: "12px 0 0", fontSize: 13, color: C.orangeLight, lineHeight: 1.6 }}>
+                This file has only the calibration of the ECU. That is enough to tune it and to build the file for another
+                tool, but before Samson flashes an ECU it needs a full read of it. Your tune fits there too: save it, open
+                the full read, then open the tune.
+              </p>
+            )}
+            {tune.unanswered && (
+              <div role="alert" style={{ display: "flex", alignItems: "center", gap: 16, marginTop: 12, fontSize: 13, color: C.orangeLight, lineHeight: 1.6 }}>
+                <span style={{ flex: 1 }}>This tune switches emissions codes off. First confirm in Codes that you may do that.</span>
+                <button style={ui.secondary} onClick={onCodes}>Open Codes</button>
+              </div>
+            )}
           </div>
         )}
         <div style={{ display: "flex", gap: 10 }}>
-          <button style={ui.primary} disabled={active || blocked || changes === ""} onClick={() => void prepare()}>Prepare the flash</button>
+          <button style={ui.primary} disabled={active || blocked || changes === "" || tune.unanswered} onClick={() => void prepare()}>Prepare the flash</button>
           <button style={ui.secondary} disabled={active || blocked} onClick={() => void pick(prepare)}>Put a calibration back…</button>
         </div>
       </>
@@ -185,6 +200,7 @@ function Review({ staged, outdated, what, problems, onWrite, onCancel }: {
           rows={[
             ["ECU", <strong>{staged.name}</strong>],
             ["Change", what],
+            staged.emissions_off.length > 0 && ["Emissions codes off", staged.emissions_off.join(", ")],
             ["Bytes that change", staged.changed_bytes.toLocaleString("en-US")],
             ["Backup of what it has now", <File name={staged.backup} />],
             ["Battery", <Battery volts={staged.battery} />],

@@ -9,14 +9,15 @@ the OBD-II port, edits its fuel and spark tables, and writes the result back.
 > up to v0.1.0-alpha.5, are the earlier read-only ELM327 diagnostic. What is
 > described here has to be [built from source](#building-from-source).
 >
-> **What you build doesn't read or write an ECU by itself yet.** That takes a small
-> program that runs inside the ECU. The one that has written a car is based on PCM
-> Hammer's, whose license doesn't allow passing it on, so it is not included.
+> **What you build can read an ECU's calibration, but doesn't write to an ECU by
+> itself yet.** Flashing, and reading a whole ECU, take a small program that runs
+> inside it. The one that has written a car is based on PCM Hammer's, whose license
+> doesn't allow passing it on, so it is not included.
 > [Samson's own](engine/flash-program/README.md) is, but no real ECU has run it yet.
 > Samson only uses it if you ask for it, and the first ECU should be a spare one on
-> the bench. Without it you can test the cable, identify the ECU, tune a dump that
-> another tool made, switch trouble codes, and build files for a bench programmer or
-> another cable tool.
+> the bench. Without it you can identify the ECU, read its calibration
+> [over any cable](#supported-hardware), tune it, switch trouble codes, and build files
+> for a bench programmer or another cable tool.
 >
 > **It has not written to a car yet.** Its way of writing was used on one car from
 > the command line, and the app has been tested against a simulated ECU that runs
@@ -60,14 +61,17 @@ you open the app — this is expected and safe to bypass.
 1. **Connect** tests the cable and the ECU, and says what Samson can do with
    [that cable](#supported-hardware).
 2. **Read** shows which ECU it is, saves all 1 MB of it (about 6 minutes) or backs
-   up only the 32 KB calibration (under a minute). Reading changes nothing.
+   up only the 32 KB calibration (under a minute). Without a flash program, or over
+   other cables, it reads [only the calibration](#only-the-calibration), which takes 15
+   to 45 minutes. Reading changes nothing.
 3. **Tune** edits the calibration tables of a saved read.
 4. **Codes** switches trouble codes off, for example after a manual swap.
 5. **Flash** writes the tune to the ECU, or puts an earlier calibration back.
 6. **Report** has the steps and the wire log of the last run, to save or share.
 
-Reading and flashing need a flash program. [The one that is included](engine/flash-program/README.md)
-is still on trial and has to be asked for. Identifying needs none: then Samson asks the ECU's own software.
+Flashing and reading a whole ECU need a flash program. [The one that is included](engine/flash-program/README.md)
+is still on trial and has to be asked for. Identifying an ECU and reading its calibration need none: then Samson
+asks the ECU's own software.
 
 ### Tune
 
@@ -81,7 +85,7 @@ holds only your edits, not the ECU's firmware.
 
 | | Tables |
 | --- | --- |
-| **Fuel** | MAF sensor curve and correction, airflow and manifold pressure models, open-loop mixture |
+| **Fuel** | MAF sensor curve and correction, airflow and manifold pressure models, open-loop mixture, from when on the rear oxygen sensors count |
 | **Full throttle** | mixture, and the throttle, delay and RPM at which it starts |
 | **Spark** | main and idle timing, with their coolant and intake air corrections |
 | **Limits** | rev limiter while driving and standing still, speed limiter |
@@ -92,7 +96,7 @@ Samson has no list of calibrations. It recognizes the code in your ECU that uses
 table, reads the address from it, and checks the table's size and scales. So it doesn't matter
 where a calibration keeps them. What can't be proven in your ECU is not shown, and you see why.
 
-All 26 were found in every good read so far: eight calibrations from 2001 to 2003 for the
+All 27 were found in every good read so far: eight calibrations from 2001 to 2003 for the
 Rodeo, Rodeo Sport, Trooper and Axiom, 3.2 and 3.5 liters, automatic and manual. No good read
 from another year was available. The damaged one of a 2000 Rodeo has the software version of
 the 2001 ones. If yours has a version that Samson hasn't seen before, it says so.
@@ -106,16 +110,35 @@ limits.
 **Build tuned files** makes files for other tools: a full 1 MB image for a bench
 programmer and a 32 KB file for a cable flasher.
 
+#### Only the calibration
+
+An ECU hands out its calibration to anybody who asks, four bytes at a time. That is slow,
+but it needs no key and no flash program, and works over any cable. The calibration has
+all tables and trouble codes, so it is enough to tune an ECU and to build the 32 KB file.
+It is not enough to flash with Samson, which wants a full read first.
+
+The code that shows where the tables are is not in such a read. So here Samson has to know
+the ECU's software version from a full read. It knows five: `SWI1A02D01`, `SWI15V05D4`,
+`SWI2JV00F0`, `SWI15V09F0`, and the one that calls itself `90506365`. With another one it
+can still read the calibration and check it.
+
 ### Codes
 
-The list comes out of the ECU's own software. Only these can be switched off:
+The list comes out of the ECU itself. These can be switched off:
 
 * the 22 automatic-transmission codes that Isuzu's own manual-transmission
   calibration has off,
-* cruise control switches and the traction control message.
+* cruise control switches and the traction control message,
+* after you have confirmed that you answer for it: the 31 codes that watch the emission
+  controls, which are catalysts, rear oxygen sensors, fuel vapor and EGR. Isuzu's own
+  calibrations for outside the US have 23 of them off. **In many countries, the US among
+  them, the law forbids this in a car that is used on public roads.** Finding out what
+  applies to your car [is up to you](#regulatory-context).
 
-The ECU's checks on itself, throttle and pedal protection, and engine and emissions
-monitoring stay on.
+All others stay on: the ECU's checks on itself, throttle and pedal protection, the
+immobilizer, and whatever watches the engine. The ECU doesn't only light a lamp by those.
+With the airflow sensor's codes off, for example, it would not notice that the sensor is
+dead, and not change to its backup for it.
 
 ### Flash
 
@@ -134,19 +157,25 @@ The backup, the calibration that was written and a report are saved next to your
 
 ## Supported hardware
 
-| Cable | Identify | Read | Flash |
+| Cable | Identify, read the calibration | Read a whole ECU | Flash |
 | --- | --- | --- | --- |
 | **TOPDON RLink X3** | yes | yes | yes |
 | **OBDLink** SX, EX, LX, MX+ (not CX) | yes | about 18 minutes, and only with [Samson's own flash program](engine/flash-program/README.md#samsons-own) | never |
 | **ELM327** and its copies, USB or Bluetooth | yes | no | never |
 
 * **Why not flash over all of them?** Samson only flashes at the high bus speed, 41.6 kbit/s.
-  On this bus, OBDLink and ELM327 adapters only have the normal one, 10.4.
-* **Why can't an ELM327 read?** Reading takes a small program that is loaded into the ECU. An
-  ELM327 can't send messages that long. Some cheap copies can't do this bus, J1850 VPW, at
-  all, although they say so.
+  On this bus, OBDLink and ELM327 adapters only have the normal one, 10.4. The speed of the
+  adapter's port, up to 921600 for some, is another thing: that is only between the adapter
+  and your computer.
+* **Why can't an ELM327 read a whole ECU?** That takes a small program that is loaded into the
+  ECU, and an ELM327 can't send messages that long. Some cheap copies can't do this bus,
+  J1850 VPW, at all, although they say so.
 * **OBDLink and ELM327 are new and have not met a real ECU yet**, only simulated adapters that
-  behave as their manuals say. If you try one, please [send the report](#how-to-help).
+  behave as their manuals say. An earlier tool of the author's did read a calibration with the
+  same questions, over an OBDLink EX, and every byte was right. If you try one, please
+  [send the report](#how-to-help).
+* **Some ECUs may refuse.** All eight calibrations that Samson was tested on hand themselves
+  out. One 2003 Rodeo has said no, to an earlier version that asked in another way.
 * If Samson doesn't recognize your adapter, it lets you choose the port. Over Bluetooth, pair
   the adapter with the computer first. Adapters that only have Bluetooth LE don't work.
 * Support for the OBDX Pro is planned.
@@ -200,8 +229,8 @@ What it can't protect you from:
 
 ## How to help
 
-Reports from ECUs other than the ones named above, and from OBDLink and ELM327 adapters,
-are the most useful. Email the saved
+Reports from ECUs other than the ones named above, from OBDLink and ELM327 adapters, and
+from ECUs that don't hand out their calibration are the most useful. Email the saved
 `.md` report to **cooltrainersamson@gmail.com**, with the vehicle's year, make and model
 and any modifications (intake, exhaust, MT swap, etc.). Look through it before you
 share it.
@@ -254,6 +283,7 @@ engine/
     image.py      Dumps: identify, check, build
     tabledefs.py  The calibration tables, and how each is verified
     dtc.py        The ECU's list of trouble codes
+    layouts.py    Where known software keeps everything, for a read of only the calibration
     live.py       Sessions with the ECU: identify, read, flash, recover
     transport.py  Finds the cable that is plugged in
     serial_adapter.py  OBDLink and ELM327 adapters
@@ -289,6 +319,12 @@ October 28, 2024.
 
 **Users outside the U.S.** are responsible for compliance with the laws of
 their own jurisdiction.
+
+**Emissions codes:** switching off the trouble codes of catalysts, oxygen
+sensors, fuel vapor or EGR can be illegal in a vehicle that is used on public
+roads. In the U.S. it is, under the Clean Air Act, and other countries have
+similar rules. Samson asks you to confirm that you know the rules that apply to
+your vehicle, and leaves the decision and the responsibility to you.
 
 Regardless of jurisdiction, users are solely responsible for compliance with
 all applicable emissions, warranty, safety, and vehicle-modification laws and

@@ -6,10 +6,15 @@ OBDLink understands too. Two things are different from the X3:
 
   * They only do the normal bus speed, 10.4 kbit/s. Samson does not flash at that speed: live.py refuses to.
   * An ELM327 sends 8 data bytes at most ("AT AL" in its data sheet). Loading a program into the ECU takes 10, so over
-    such an adapter Samson can only ask the ECU's own software who it is. An OBDLink sends 2 KB and more at a time.
+    such an adapter Samson can only use what the ECU's own software does: say who it is, and hand out its calibration
+    four bytes at a time. That question takes 5. An OBDLink sends 2 KB and more at a time.
+
+The port's own speed is another thing. Whatever an adapter can do there, up to 921600 for some, is between it and the
+computer. It changes nothing on the bus.
 
 The commands are those with which small programs of the author's were loaded into an ECU over an OBDLink EX in April
-2026. This file itself has only met simulated adapters (sim.SerialPort) so far. Importing it needs pyserial.
+2026, and with which 96 KB of one were read four bytes at a time. This file itself has only met simulated adapters
+(sim.SerialPort) so far. Importing it needs pyserial.
 """
 from __future__ import annotations
 
@@ -49,7 +54,7 @@ class Adapter:
         self.counts = True              # understands how many answers to wait for
         self.late = False               # was not ready in time, so it may still be at it
         self.settings: dict[str, str] = {}       # those that change from message to message
-        self.spoke = 0.0                # when it last had something to do with the ECU
+        self.here = float("-inf")       # when the ECU was last told that somebody is still here
         self.heard: deque[bytes] = deque()
         self.remarks: list[str] = []    # what else it said, for the log
 
@@ -139,8 +144,12 @@ class Adapter:
         header, data, answers = message[:3], message[3:], self.answers_to(message)
         if len(data) > ELM_LONGEST and not self.long_messages:
             raise OSError(f"the {self.name} can't send a message that long")
-        if data == TESTER_PRESENT and time.monotonic() - self.spoke < 0.4:
-            return                      # the ECU only has to hear something now and then, and it just did
+        if data == TESTER_PRESENT:
+            # The ECU's own software goes back to normal if it does not hear this one for 5 s, whatever else it hears
+            # (0xAD824 in DJTF). But it takes this adapter five commands, so not every time it is asked to.
+            if time.monotonic() - self.here < 2:
+                return
+            self.here = time.monotonic()
         if not self._setting("ATSH", header.hex().upper()):
             raise OSError(f"the {self.name} did not accept the header")
         self._setting("ATR", "0" if answers == 0 else "1")
@@ -169,11 +178,7 @@ class Adapter:
 
     def _say(self, data: bytes, answers: int | None) -> str:
         # The number of answers goes behind the message. Without it the adapter waits for more until its time is up.
-        text = data.hex().upper() + (str(answers) if answers and self.counts else "")
-        try:
-            return self.ask(text, 4.0)
-        finally:
-            self.spoke = time.monotonic()
+        return self.ask(data.hex().upper() + (str(answers) if answers and self.counts else ""), 4.0)
 
     @staticmethod
     def messages(text: str) -> list[bytes]:

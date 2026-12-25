@@ -32,7 +32,7 @@ import unicorn.m68k_const as m68k
 import usb.core
 import usb.util
 
-from .image import TOLD, _CAL_ID
+from .image import CAL, TOLD, _CAL_ID
 from .transport import key_for_seed_algo31 as _key, j1850_crc
 
 FLASH_SIZE = 0x100000
@@ -44,17 +44,20 @@ CSOR0 = 0xFFFA4E                    # chip select: the flash takes writes only w
 RAM = (0xFF8000, 0x8000)            # RAM and the registers above it
 OS_WINDOW = (0xFF8E08, 0xFFB7FF)    # where the factory OS lets Mode 36 write
 OS_MAX_FRAME = 64                   # and the largest block it answers (measured 2026-07-11)
-LOCKOUT_SEED = 0x37D2
+OS_HANDS_OUT = (CAL, (0xFF8000, 0xFFC000))   # the memory it reads for anybody who asks
 
 
 class Ecu:
     """The ECU. `flash` is its chip; `log` is every J1850 message it received, in order."""
 
-    def __init__(self, flash: bytes, *, seed: int = 0x018B, key_on: bool = True, id_answers: bool = False):
+    def __init__(self, flash: bytes, *, seed: int = 0x018B, key: int | None = None, key_on: bool = True, id_answers: bool = False,
+                 hands_out: bool = True):
+        """`key`: if it is not the one that belongs to the `seed`. `id_answers`: whether its ID pages can be read by address,
+        which no ECU did so far. `hands_out`: whether it reads any memory for others at all. All known ones do."""
         assert len(flash) == FLASH_SIZE
         self.flash = bytearray(flash)
-        self.seed, self.key_on = seed, key_on
-        self.id_answers = id_answers        # whether the ID pages can be read by address. The DJTF's can't
+        self.seed, self.key, self.key_on = seed, _key(seed) if key is None else key, key_on
+        self.id_answers, self.hands_out = id_answers, hands_out
         self.log: list[bytes] = []
         self.erased: list[int] = []         # sector bases, in order
         self.bricked = False                # booted with a calibration it can't start on
@@ -67,7 +70,7 @@ class Ecu:
     # ---- power and boot -----------------------------------------------------------------
     def _boot(self) -> None:
         self.kernel = None
-        self.baud, self.unlocked, self.tries = 10400, False, 0
+        self.baud, self.unlocked, self.wrong_keys, self.locked_out = 10400, False, 0, False
         self.ram = bytearray(RAM[1])
         self.outbox.clear()
         sa3 = self.flash[0x8000:0x10000]
@@ -104,24 +107,35 @@ class Ecu:
         t, mode, a = m[2], m[3], m[4:]
         if mode == 0x28:
             self._reply(t, b"\x68\x00")
-        elif mode == 0x27 and a[:1] == b"\x01":
-            seed = LOCKOUT_SEED if self.tries >= 3 else self.seed
-            self._reply(t, b"\x67\x01" + seed.to_bytes(2, "big"))
-        elif mode == 0x27 and a[:1] == b"\x02":
-            if int.from_bytes(a[1:3], "big") == _key(self.seed) and self.tries < 3:
-                self.unlocked, self.tries = True, 0
-                self._reply(t, b"\x67\x02\x34")
+        elif mode == 0x27 and a[:1] in (b"\x01", b"\x02"):
+            # 34: open, 35: wrong key, 36: one too many of them, 37: not for the next ten seconds
+            if self.unlocked:
+                say = bytes(2) if a[0] == 1 else b"\x34"
+            elif self.locked_out:
+                say = b"\x37"
+            elif a[0] == 1:
+                say = self.seed.to_bytes(2, "big")
+            elif int.from_bytes(a[1:3], "big") == self.key:
+                self.unlocked, self.wrong_keys, say = True, 0, b"\x34"
             else:
-                self.tries += 1
-                self._reply(t, b"\x7F\x27" + a[:3] + b"\x35")
+                self.wrong_keys += 1
+                self.locked_out = self.wrong_keys >= 2
+                say = b"\x36" if self.locked_out else b"\x35"
+            self._reply(t, b"\x67" + a[:1] + say)
         elif mode == 0x23:
+            # Locked or not. test_ecu_code.py has the ECU's own code answer the same.
             addr = int.from_bytes(a[:3], "big")
-            if not self.unlocked:
-                self._reply(t, b"\x7F\x23" + a[:4] + b"\x33")
-            elif addr >= RAM[0]:
-                self._reply(t, b"\x63" + a[1:3] + self.ram[addr - RAM[0]:addr - RAM[0] + 4])
-            elif (self.id_answers or not 0x4000 <= addr < 0x8000) and addr + 4 <= FLASH_SIZE:
-                self._reply(t, b"\x63" + a[1:3] + self.flash[addr:addr + 4])
+            page = self.id_answers and 0x4000 <= addr < 0x8000
+            no = b"\x7F\x23" + a[:5]
+            if not self.hands_out:
+                self._reply(t, no + b"\x11")
+            elif len(a) != 4 or a[3] != 1:
+                self._reply(t, no + b"\x12")
+            elif page or any(lo <= addr and addr + 4 <= hi for lo, hi in OS_HANDS_OUT):
+                where, at = (self.ram, addr - RAM[0]) if addr >= RAM[0] else (self.flash, addr)
+                self._reply(t, b"\x63" + a[1:3] + where[at:at + 4])
+            else:
+                self._reply(t, no + b"\x31")
         elif mode == 0x3C and len(a) == 1:
             told = self._told(a[0])
             self._reply(t, b"\x7C" + a + told if told else b"\x7F\x3C" + a + b"\x12")

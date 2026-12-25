@@ -13,7 +13,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from pcm_tuner import bridge, dtc, formats, image, live, tabledefs
+from pcm_tuner import bridge, dtc, formats, image, layouts, live, tabledefs
 from tests import made_up_ecu
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -92,6 +92,26 @@ class Offline(unittest.TestCase):
                 self.assertIn(message, self.build(edit, dump=dump)[1])
         self.assertIn("not a full 1 MB dump", self.ask("locate", path=self.save("short.bin", ECU[:1000]))[1])
 
+    def test_a_read_of_only_the_calibration(self):
+        """Nobody has seen its software in a full read, so there is not much to show. test_adapters.py reads one."""
+        path = self.save("ecu.cal.bin", ECU[0x8000:0x20000])
+        dump, _ = self.ask("locate", path=path)
+        self.assertEqual((dump["only_calibration"], dump["vehicle"], dump["software"], dump["damage"], dump["tables"], dump["codes"]),
+                         (True, "2002 Isuzu Rodeo, automatic", "SWIMADEUP0", None, [], []))
+        self.assertIn("has not seen this ECU's software version", dump["build_blocker"])
+        self.assertIn("is not verified", self.build(("spark_main", 20, 5, 30), dump=path)[1])
+
+    def test_its_calibration_once_the_software_is_known(self):
+        edits = [dict(table=name, row=0, col=0, value=value) for name, value in (("spark_main", 9), ("P0420", 0), ("rear_o2", 200))]
+        path, full = self.save("ecu.cal.bin", ECU[0x8000:0x20000]), image.build(ECU, edits, responsible=True)
+        self.assertRaisesRegex(image.Problem, "switches emissions codes off: P0420", image.build, ECU, edits)
+        with mock.patch.dict(layouts.KNOWN, SWIMADEUP0=made_up_ecu.layout(ECU)):
+            dump = image.read_dump(path)
+            self.assertIsNone(image.damage(dump.data))
+            self.assertEqual(tabledefs.resolve(dump.data), tabledefs.resolve(ECU))
+            self.assertEqual(dtc.enumerate_dtcs(dump.data), dtc.enumerate_dtcs(ECU))
+            self.assertEqual(image.build(dump.data, edits, responsible=True).sa3, full.sa3)
+
     def test_half_a_read_is_noticed(self):
         half = b"".join(ECU[a & ~0x1000:(a & ~0x1000) + 0x100] for a in range(0, len(ECU), 0x100))
         dump, _ = self.ask("locate", path=self.save("half.bin", half))
@@ -168,7 +188,7 @@ class WithoutTheFlashProgram(unittest.TestCase):
         return {e["key"]: e["value"] for e in self.events if e["type"] == "result"}
 
     def test_the_cable_can_be_tested(self):
-        found, why = self.do("probe-cable")["cable_capability"], "this copy of Samson can't read or write an ECU"
+        found, why = self.do("probe-cable")["cable_capability"], "this copy of Samson can't read a whole ECU or write to one"
         self.assertEqual((found["tier"], found["cable"], found["battery"]), ("VPW_4X", "TOPDON X3", 12.6))
         self.assertEqual((found["cant_read"]["message"], found["cant_write"]["message"]), (why, why))
         self.assertFalse(any(m[3] == 0x36 for m in self.ecu.log), "a cable test must not load anything")
@@ -179,7 +199,7 @@ class WithoutTheFlashProgram(unittest.TestCase):
         self.assertFalse(any(m[3] in (0x27, 0x34, 0x36) for m in self.ecu.log), "nothing is unlocked or loaded")
 
     def test_nothing_else_is_tried(self):
-        want = "this copy of Samson can't read or write an ECU"
+        want = "this copy of Samson can't read a whole ECU or write to one"
         for cmd, args in (("recover", {}), ("backup", {"path": os.path.join(HERE, "not-there.bin")})):
             self.do(cmd, **args)
             self.assertEqual([e["message"] for e in self.events if e["type"] == "error"], [want], cmd)
@@ -187,7 +207,7 @@ class WithoutTheFlashProgram(unittest.TestCase):
 
     def test_the_app_is_told_when_it_starts(self):
         engine = self.do("ping")["engine"]
-        self.assertEqual(engine["flash_program_problem"]["message"], "this copy of Samson can't read or write an ECU")
+        self.assertEqual(engine["flash_program_problem"]["message"], "this copy of Samson can't read a whole ECU or write to one")
         self.assertIn(engine["driver_problem"], (None, "libusb is missing"))
 
 

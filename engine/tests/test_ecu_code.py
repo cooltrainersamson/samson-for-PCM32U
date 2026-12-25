@@ -4,7 +4,8 @@ The engine builds a tune on the DNYY read, then the routines of that very image 
 CPU32 with chosen engine conditions in RAM, and what they decide is compared with the edited tables.
 So this fails if a table is not what tabledefs.py says: another quantity, scale, axis or orientation.
 
-The last test does the same with the routine that answers when somebody asks the ECU who it is.
+The last tests do the same with the routines that answer when somebody asks the ECU who it is, for some of its memory,
+or to unlock it.
 
 Needs unicorn and the reads that dumps.py lists, and is skipped without them.
 """
@@ -224,6 +225,123 @@ class EcuCode(unittest.TestCase):
                 self.assertAlmostEqual(cpu.word(0x9FC2 + 2 * i), want, delta=2)
 
 
+    def test_from_which_temperature_the_rear_sensors_count(self):
+        """The correction by the rear oxygen sensors: 0x56FAA looks at the coolant and leaves it out if that is not warmer."""
+        starts, left_out = 0x56FAA, 0x5700E
+        for limit, coolant, used in ((50, 49, False), (50, 50, False), (50, 51, True), (65, 60, False), (200, 130, False), (-40, 0, True)):
+            stock = tabledefs.resolve(self.stock)[0]
+            at = next(t.words[0][0] for t in stock if t.d.name == "rear_o2")
+            cpu = Cpu(self.stock) if limit == 50 else self.tune(rear_o2=[limit])
+            self.assertEqual(int.from_bytes(self.stock[starts + 6:starts + 10], "big"), at)
+            cpu.words({0x92CA: coolant * 128})
+            cpu.uc.emu_start(starts, 0x56FB8, count=3)
+            self.assertEqual(cpu.uc.reg_read(m68k.UC_M68K_REG_PC), 0x56FB8 if used else left_out, (limit, coolant))
+
+
+ALL = ("DNYY", "DJTF", "DSPX", "DNBN", "DLYW", "DPYX", "DHYW", "axiom")
+
+
+@unittest.skipUnless(unicorn and all(importlib.util.find_spec(m) for m in ("usb", "serial", "numpy")), "needs unicorn, pyusb, pyserial and numpy")
+@dumps.needed
+class MemoryAndKeys(unittest.TestCase):
+    """The routines behind Mode 23, some memory, and Mode 27, seed and key, in every version of the software that there is
+    a read of. The simulated ECU, which all other tests go by, has to give the same answers.
+
+    What comes before them is a list of services and a gate (0xC10B4 in DJTF), which only closes when a download has
+    begun. Neither looks at whether the ECU is unlocked, and nor does the routine behind Mode 23."""
+
+    SERVICES = re.compile(rb"\x01\x00\x00.{3}\x02\x00\x00.{3}\x03\x00\x00.{3}\x04\x00", re.S)
+    MESSAGE, SENT = 0x200000, 0x200020                      # its length and its bytes, and the number of the answer
+
+    def ecu(self, name: str):
+        from pcm_tuner import sim
+        img = image.read_dump(dumps.path(name + ".bin")).data
+        cpu, (services,) = Cpu(img), self.SERVICES.finditer(img)
+
+        def routine(mode: int) -> int:
+            at = services.start()
+            while img[at] != mode:
+                at += 6
+            record = int.from_bytes(img[at + 2:at + 6], "big")
+            return int.from_bytes(img[record + 6:record + 10], "big")
+        self.memory, self.keys = routine(0x23), routine(0x27)
+        code = lambda start: img[start:start + 0x320]
+        jumps = [int.from_bytes(m[1], "big") for m in re.finditer(rb"\x4e\xb9(....)", code(self.memory), re.S)]
+        send = int.from_bytes(re.search(rb"\x70\x2f\x2f\x00\x4e\xb9(....)", code(self.memory), re.S)[1], "big")
+        # Instead of the queue of messages: which one it is, how long it is, its n-th byte, and sending answer n.
+        for at, stub in ((jumps[0], "70004e75"), (jumps[1], "7000103900200000" "4e75"), (jumps[2], "202f000841f90020000010300800" "4e75"),
+                         (send, "23ef000400200020" "4e75")):
+            cpu.uc.mem_write(at, bytes.fromhex(stub))
+        where = lambda pattern, start: 0xFFFF0000 | int.from_bytes(re.search(pattern, code(start), re.S)[1], "big")
+        self.given = where(rb"\x41\xf8(..)\x10\xae\xff\xfe", self.memory)
+        self.refused = where(rb"\x41\xf8(..)\x11\xbc\x00.\x78\x00", self.memory)
+        self.keyed = where(rb"\x4b\xf8(..)\x1b\x46\x00\x01", self.keys)
+        self.timer = where(rb"\x41\xf8(..)\x4a\x68\x00\x12", self.keys) + 0x12
+        # Its seed and its key are items 7 and 8 of what it keeps about itself.
+        find_item = int.from_bytes(re.search(rb"\x70\x07\x2f\x00\x4e\xb9(....)", code(self.keys), re.S)[1], "big")
+        model = sim.Ecu(img)
+        for item, value in ((7, model.seed), (8, model.key)):
+            cpu.call(find_item, item)
+            at = int.from_bytes(cpu.uc.mem_read(cpu.uc.reg_read(m68k.UC_M68K_REG_D0), 4), "big")
+            cpu.uc.mem_write(at, value.to_bytes(2, "big"))
+        return cpu, model
+
+    def answer(self, cpu: Cpu, message: bytes) -> bytes:
+        """What the ECU's own code says to this message, without the header."""
+        cpu.uc.mem_write(self.MESSAGE, bytes([len(message)]) + message + bytes(16))
+        cpu.uc.mem_write(self.SENT, bytes(4))
+        cpu.call(self.memory if message[3] == 0x23 else self.keys)
+        sent, read = int.from_bytes(cpu.uc.mem_read(self.SENT, 4), "big"), lambda at, n: bytes(cpu.uc.mem_read(at, n))
+        if sent == 0x2F:
+            return b"\x63" + read(self.given, 6)
+        if sent == 0x31:
+            return b"\x67" + read(self.keyed + 1, read(self.keyed, 1)[0])
+        self.assertEqual(sent, 0x3B)
+        return b"\x7F" + read(self.refused + 1, read(self.refused, 1)[0])
+
+    def both(self, name: str):
+        cpu, model = self.ecu(name)
+
+        def ask(body: str) -> bytes:
+            message = b"\x6c\x10\xf0" + bytes.fromhex(body)
+            model.outbox.clear()
+            model.receive(message, 10400)
+            said = self.answer(cpu, message)
+            self.assertEqual(model.outbox.popleft()[3:], said, f"{name}: the simulated ECU, asked {body}")
+            return said
+        return cpu, model, ask
+
+    def test_it_hands_out_the_calibration_and_no_other_flash(self):
+        for name in ALL:
+            with self.subTest(name):
+                _, model, ask = self.both(name)
+                for at in (0x8000, 0x8001, 0x934C, 0xFFFE, 0x10000, 0x14056, 0x18A46, 0x1FFFC):
+                    self.assertEqual(ask(f"23{at:06x}01"), b"\x63" + at.to_bytes(3, "big")[1:] + model.flash[at:at + 4])
+                for at in (0x4056, 0x7FFD, 0x7FFF, 0x1FFFD, 0x20000, 0x24100, 0x90000, 0xFF7FFF, 0xFFBFFD, 0xFFC002):
+                    self.assertEqual(ask(f"23{at:06x}01"), b"\x7F\x23" + at.to_bytes(3, "big") + b"\x01\x31")
+                # With a 04 at the end, as an earlier Samson asked, it says 12: that it does not understand.
+                for wrong in ("2300800004", "2300800000", "2300800002", "23008000", "230080000101"):
+                    self.assertEqual(ask(wrong)[-1:], b"\x12", wrong)
+
+    def test_what_it_says_to_a_key(self):
+        for name in ALL:
+            with self.subTest(name):
+                cpu, model, ask = self.both(name)
+                seed, right, wrong = b"\x67\x01" + model.seed.to_bytes(2, "big"), f"2702{model.key:04x}", f"2702{model.key ^ 1:04x}"
+                self.assertEqual(ask("2701"), seed)
+                self.assertEqual(ask(wrong), b"\x67\x02\x35")
+                self.assertEqual(ask("2701"), seed)
+                self.assertEqual(ask(wrong), b"\x67\x02\x36")
+                self.assertEqual(ask("2701"), b"\x67\x01\x37", "for the next ten seconds")
+                self.assertEqual(int.from_bytes(cpu.uc.mem_read(self.timer, 2), "big"), 0x9FE)
+                cpu.uc.mem_write(self.timer, bytes(2))
+                model.locked_out, model.wrong_keys = False, 0
+                self.assertEqual(ask("2701"), seed)
+                self.assertEqual(ask(right), b"\x67\x02\x34")
+                self.assertEqual(ask("2701"), b"\x67\x01\x00\x00")
+                self.assertEqual(ask(wrong), b"\x67\x02\x34", "it is open already")
+
+
 @unittest.skipUnless(unicorn and all(importlib.util.find_spec(m) for m in ("usb", "serial", "numpy")), "needs unicorn, pyusb, pyserial and numpy")
 @dumps.needed
 class WhoItIs(unittest.TestCase):
@@ -234,7 +352,7 @@ class WhoItIs(unittest.TestCase):
 
     def test_the_answers_are_what_samson_takes_them_for(self):
         from pcm_tuner import sim
-        for name in ("DNYY", "DJTF", "DSPX", "DNBN", "DLYW", "DPYX", "DHYW", "axiom"):
+        for name in ALL:
             with self.subTest(name):
                 img = image.read_dump(dumps.path(name + ".bin")).data
                 (found,) = self.ROUTINE.finditer(img)

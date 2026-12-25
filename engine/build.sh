@@ -2,7 +2,7 @@
 # Pack the engine into one file that needs no Python, dist/pcm-tuner-engine. The app is shipped with it.
 #
 #   ./build.sh              for everyone. The flash program may not be passed on, so it is not in there and the
-#                           app can't read or write an ECU
+#                           app can't read a whole ECU or write to one
 #   ./build.sh --own-use    with the flash program, if you have it. Don't pass such a build on
 #   ./build.sh --trial      with Samson's own flash program instead, which no real ECU has run yet. The app uses it then
 #

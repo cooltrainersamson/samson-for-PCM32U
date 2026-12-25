@@ -5,6 +5,8 @@ tests are skipped. They go in tests/dumps, which git ignores, or in the folder S
 
     DNYY DJTF DSPX DNBN DLYW DPYX DHYW axiom .bin   good reads. DLYW is in bench byte order
     DNYY-manual.bin                     DNYY after a manual swap, with its checksum word already used
+    DNYY-slow.bin                       DNYY's calibration, read by asking the ECU's own software for four bytes at a time.
+                                        That was over an OBDLink in April 2026, and the rest of the file is blank
     DJTF.sa3.bin, DJTF-tune.sa3.bin     DJTF's calibration after a repair, and with a tune
     dead-line.bin                       a 2000 Rodeo, read while one address line had no contact
     twice.bin, partial.bin              reads of which parts came twice, or not at all
@@ -15,7 +17,7 @@ import os
 import unittest
 
 FOLDER = os.environ.get("SAMSON_DUMPS") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "dumps")
-ALL = ("DNYY.bin", "DJTF.bin", "DSPX.bin", "DNBN.bin", "DLYW.bin", "DPYX.bin", "DHYW.bin", "axiom.bin", "DNYY-manual.bin",
+ALL = ("DNYY.bin", "DJTF.bin", "DSPX.bin", "DNBN.bin", "DLYW.bin", "DPYX.bin", "DHYW.bin", "axiom.bin", "DNYY-manual.bin", "DNYY-slow.bin",
        "DJTF.sa3.bin", "DJTF-tune.sa3.bin", "dead-line.bin", "twice.bin", "partial.bin")
 
 

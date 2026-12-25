@@ -210,14 +210,19 @@ class Connecting(LiveCase):
         self.assertBack(ecu)
 
     def test_a_refused_key_is_not_tried_again(self):
-        ecu = self.ecu()
-        with mock.patch("seedkey.key_for_seed_algo31", lambda seed: 0x1234):
-            self.assertEqual(self.failure(ecu).message, "the ECU did not accept the key")
+        """An ECU says 67 02 to a wrong key too. A real one did so in May 2026, and Samson took it for a yes."""
+        ecu = self.ecu(key=0x1234)
+        problem = self.failure(ecu)
+        self.assertEqual(problem.message, "the ECU did not accept the key")
+        self.assertIn("Somebody may have changed it", problem.why)
+        self.assertIn("read its calibration instead", problem.fix)
         self.assertEqual(sum(m[3:5] == b"\x27\x02" for m in ecu.log), 1)
+        self.assertFalse(any(m[3] in (0x34, 0x36, 0xA0) for m in ecu.log), "nothing else was tried")
+        self.assertBack(ecu)
 
     def test_no_key_is_sent_during_a_lockout(self):
         ecu = self.ecu()
-        ecu.tries = 3
+        ecu.locked_out = True
         self.assertIn("refusing security requests", self.failure(ecu).message)
         self.assertFalse(any(m[3:5] == b"\x27\x02" for m in ecu.log))
 

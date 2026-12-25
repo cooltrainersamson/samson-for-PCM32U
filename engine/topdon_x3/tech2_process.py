@@ -49,11 +49,12 @@ class Tech2:
         """Mode 3F to everyone: still here. The ECU gives up on a session that is silent for too long."""
         self._raw(self.ch.build_write_msgs(bytes.fromhex("8cfef03f")), to=150)
 
-    def req(self, j1850, to=1000, tries=8, expect=None):
-        """Send a message and return the first answer whose check byte is right, without its header."""
+    def req(self, j1850, to=1000, tries=8, count=6):
+        """Send a message and return the first answer whose check byte is right, without its header. `count`: for how many
+        messages the cable waits, or else until the time is up. Our own, which it hands back, is one of them."""
         self._raw(self.ch.build_write_msgs(j1850))
         for _ in range(tries):
-            rx = self._raw(self.ch.build_read_msgs(6, to), to=to + 500)
+            rx = self._raw(self.ch.build_read_msgs(count, to), to=to + 500)
             if rx is None:
                 continue
             rep = X3Channel.parse_read_reply(rx)

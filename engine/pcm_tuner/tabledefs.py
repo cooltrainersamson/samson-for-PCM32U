@@ -29,6 +29,9 @@ The rest was traced in December 2026, from these items of the same data table:
              ECU itself reports $9EB8 as "open loop due to driving conditions" (item 0003, 0xC3378).
              Timers count 1/64 s: the loop at 0x27062 has 16 slots, runs them 8 times a second and
              counts in every other slot (0x26A20).
+             The mixture the front oxygen sensors hold is shifted a little by the rear ones (0x56E7A, and
+             0x58E6C for the other bank), unless one of them has a trouble code, or the coolant is no warmer
+             than `rear_o2`. Isuzu's calibrations without those trouble codes have 200 C there.
   Injectors  0x5612C: time = fuel x 64000 / 32768 x 8192 / `inj_flow`, x `inj_volts`, x `inj_short`.
              Air and fuel are raw / 32768 g, so `inj_flow` is raw / 8192 g/s. Nothing is added to the
              time on its way to the injectors (0x5D3AA, 0x29C1C): there is no dead time table.
@@ -59,6 +62,9 @@ How a table is found in an ECU, whether or not anyone has seen its calibration b
   4. The routine those instructions are in must take its place in the table from the very axis shown
      here: it reads the axis record itself, or a word in RAM that the ECU computes from that record.
 
+A read of only the calibration has no instructions. There the addresses come from layouts.py, if a full read of that
+software version was seen before, and only 3. is left to check.
+
 The calibration code plays no part in this. Anything that is not proven is reported as missing,
 never guessed. Offline only; no hardware.
 """
@@ -68,6 +74,8 @@ import functools
 import math
 import re
 from dataclasses import dataclass
+
+from . import layouts
 
 #: The software versions of the good reads there were to test this on, from calibrations of 2001 to 2003.
 #: (There is a damaged read of a 2000 Rodeo, which has the first one too.)
@@ -205,6 +213,10 @@ DEFS: tuple[Def, ...] = (
     Def("afr_open_ect", "Open-loop mixture: coolant", "Fuel", ("AFR_OPEN_ECT",), _COOLANT_12, None, "q15_frac", "×", 3, 0.5, 1.2,
         "Multiplies the open-loop mixture by coolant temperature. Lower is richer. Right after a start the ECU "
         "makes the mixture richer still."),
+    Def("rear_o2", "Rear oxygen sensors: used from", "Fuel", (), None, None, "s16_128", "°C", 0, -40, 200,
+        "Above this coolant temperature, the oxygen sensors behind the catalysts correct the mixture a little. At 200 °C they "
+        "never do. Isuzu's calibrations for markets outside the US have that, together with those sensors' trouble codes off.",
+        cells=("REAR_FROM",)),
     Def("spark_main", "Main timing", "Spark", ("SPARK_MAIN",),
         _rpm(*_points(8, *range(0, 3201, 200), *range(3600, 7201, 400))), _kpa(18, 3840, 25600),
         "s16_128", "° BTDC", 1, 0, 50,
@@ -293,6 +305,8 @@ CODE = (
     "8.4. 3.38 RPM_6400 2.7c @AFR_OPEN +80 3.38 COOLANT 2.7c @AFR_OPEN_ECT +20 c.c. 720f e2a.",
     # While ENRICH is 1, the mixture by throttle and RPM, then its coolant factor.
     "1.38 ENRICH b.3c 0001 6600 .... 3.38 THROTTLE 3.38 RPM_6400 2.7c @PE_AFR +80 3.38 COOLANT 2.7c @PE_ECT",
+    # The correction by the rear sensors is skipped while a front or a rear one has a fault, or up to REAR_FROM.
+    "1.38 .... 1.39 .... .... 1.38 .... 4fef 000c 4a0. 6600 .... 4a0. 6600 .... 1.0. 5300 6614 +140 3.38 .... b.79 @REAR_FROM 6f00",
     # ENRICH = 1: with PE_SKIP more throttle than PE_THROTTLE, from NOWAIT on, or after PE_DELAY.
     "3.38 RPM_400 2.7c @PE_THROTTLE +20 1038 ENRICH +60 4a0. 6600 .... 2.7c @PE_SKIP",
     "3.38 =RPM b.79 @NOWAIT 6408 b.79 ........ 6508 11fc 0001 ENRICH",
@@ -398,7 +412,8 @@ def _from_code(img: bytes) -> tuple[dict[str, int], dict[str, int]]:
 
 def is_manual(img: bytes) -> bool | None:
     """Whether the calibration is set up for a manual transmission. None if the code does not tell."""
-    at = _from_code(img)[0].get("TRANSMISSION")
+    known = layouts.of(img)
+    at = (known.places if known else _from_code(img)[0]).get("TRANSMISSION")
     return {0: True, 1: False}.get(img[at]) if at is not None else None
 
 
@@ -422,9 +437,10 @@ def _on_axis(img: bytes, even: dict[bytes, set[bytes]], use: int, record: tuple[
                    for place, records in even.items()))
 
 
-def _cells(img: bytes, d: Def, named: dict[str, int], used_at: dict[str, int],
+def _cells(img: bytes, d: Def, named: dict[str, int], used_at: dict[str, int] | None,
            even: dict[bytes, set[bytes]]) -> tuple[tuple[int, ...], ...] | str:
-    """Where this image stores each cell of `d`, or why that is not proven."""
+    """Where this image stores each cell of `d`, or why that is not proven. `used_at` is None if there is no code to ask
+    about its axes."""
     if not all(name in named for name in (*d.hdr, *d.cells)):
         return "the code that uses it was not recognized"
     if d.cells:
@@ -435,7 +451,7 @@ def _cells(img: bytes, d: Def, named: dict[str, int], used_at: dict[str, int],
         size = tuple(_u16(img, a) for a in range(named[name], data, 2))
         if size != header:
             return f"it has another size here: {' x '.join(map(str, size[::-1]))} instead of {' x '.join(map(str, header[::-1]))}"
-        if not all(_on_axis(img, even, used_at[name], record) for record in records):
+        if used_at is not None and not all(_on_axis(img, even, used_at[name], record) for record in records):
             return "it has another scale here"
         piece = [(data + 2 * i,) for i in range(math.prod(header))]
         if out:
@@ -446,8 +462,13 @@ def _cells(img: bytes, d: Def, named: dict[str, int], used_at: dict[str, int],
 
 def resolve(img: bytes) -> tuple[list[Table], dict[str, str]]:
     """Return (tables verified in this image, {title of each other table: why it is not})."""
-    named, used_at = _from_code(img)
-    even = _even_axes(img)
+    if known := layouts.of(img):
+        named, used_at, even = known.places, None, {}
+    elif layouts.only_calibration(img):
+        why = "this read has only the calibration, and Samson has not seen its software version in a full read yet"
+        return [], {d.title: why for d in DEFS}
+    else:
+        (named, used_at), even = _from_code(img), _even_axes(img)
     cells = {d: _cells(img, d, named, used_at, even) for d in DEFS}
     return ([Table(d, at) for d, at in cells.items() if not isinstance(at, str)],
             {d.title: why for d, why in cells.items() if isinstance(why, str)})
@@ -477,22 +498,26 @@ def find_comp_slot(img: bytes) -> int | None:
     That is what this verifies, build by build. Returns None if any step fails; the caller
     must then refuse to build rather than write the checksum somewhere unproven.
     """
+    known = layouts.of(img)
+    hdr, enable = known.spare if known else _spare_map(img) or (0, 0)
+    if not 0x8000 <= enable < 0x20000 or img[enable] == 1:
+        return None
+    if not 0x8000 <= hdr < SA3_END or (_u16(img, hdr), _u16(img, hdr + 2)) != (19, 13):
+        return None
+    free = [w for w in range(hdr + 4, hdr + 4 + 19 * 13 * 2, 2) if _u16(img, w) == 0xFFFF]
+    return PROVEN_SLOT if PROVEN_SLOT in free else (free[0] if free else None)
+
+
+def _spare_map(img: bytes) -> tuple[int, int] | None:
+    """The header of that map and the address of its enable byte, from the code above."""
     a = OS_LO - 1
     while (a := img.find(b"\xbc\x78", a + 1, OS_HI)) != -1:        # cmp.w <ram>.w,d6
         if a % 2 or img[a + 4:a + 8] != b"\x63\x12\x10\x39" or img[a + 12:a + 14] != b"\x53\x00":
             continue
         ram = img[a + 2:a + 4]
-        enable = int.from_bytes(img[a + 8:a + 12], "big")
-        if not 0x8000 <= enable < 0x20000 or img[enable] == 1:
-            return None
         store = img.rfind(b"\x31\xc2" + ram, a - 0xA00, a)          # move.w d2,<ram>.w
         load = img.rfind(b"\x28\x7c", store - 0x80, store)          # movea.l #<map>,a4
         if store == -1 or load == -1:
             return None
-        hdr = int.from_bytes(img[load + 2:load + 6], "big")
-        if not 0x8000 <= hdr < SA3_END or (_u16(img, hdr), _u16(img, hdr + 2)) != (19, 13):
-            return None
-        body = range(hdr + 4, hdr + 4 + 19 * 13 * 2, 2)
-        free = [w for w in body if _u16(img, w) == 0xFFFF]
-        return PROVEN_SLOT if PROVEN_SLOT in free else (free[0] if free else None)
+        return int.from_bytes(img[load + 2:load + 6], "big"), int.from_bytes(img[a + 8:a + 12], "big")
     return None

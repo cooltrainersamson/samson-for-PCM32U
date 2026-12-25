@@ -11,21 +11,31 @@ export interface Check {
 }
 
 export function checks(dump: Dump): readonly Check[] {
-  const { damage, tables, missing, codes } = dump;
+  const { damage, tables, missing, codes, only_calibration } = dump;
   const all = tables.length + missing.length;
   const free = codes.filter((c) => c.on && c.lock === null).length;
   return [
     damage
       ? { state: "bad", title: sentence(damage.message).slice(0, -1), text: `${sentence(damage.why)} ${sentence(damage.fix)}` }
-      : { state: "good", title: "Good read", text: "It is complete and passes the ECU’s own checksum." },
+      : only_calibration
+        ? { state: "good", title: "Good read of the calibration", text: "It is complete and passes its own checksum. The ECU’s software is not in it." }
+        : { state: "good", title: "Good read", text: "It is complete and passes the ECU’s own checksum." },
     missing.length === 0
-      ? { state: "good", title: `All ${all} tables found`, text: "Samson recognized the code in this ECU that uses each of them and read the address from it." }
+      ? {
+          state: "good",
+          title: `All ${all} tables found`,
+          text: only_calibration
+            ? "Samson knows this software version from full reads, and where it keeps them."
+            : "Samson recognized the code in this ECU that uses each of them and read the address from it.",
+        }
       : tables.length > 0
         ? { state: "look", title: `${tables.length} of ${all} tables found`, text: "The others could not be proven in this ECU, so Samson does not show them." }
         : {
             state: "bad",
             title: `None of the ${all} tables found`,
-            text: damage ? "What is left of this read is not enough." : "This ECU works in another way than the ones Samson knows.",
+            text: only_calibration
+              ? "Where they are depends on the ECU’s software, which is not in this read, and Samson has not seen this version yet."
+              : damage ? "What is left of this read is not enough." : "This ECU works in another way than the ones Samson knows.",
           },
     codes.length > 0
       ? { state: "good", title: `${plural(codes.length, "trouble code")} found`, text: `The Codes tab can switch ${free} of them off.` }
@@ -36,8 +46,10 @@ export function checks(dump: Dump): readonly Check[] {
           title: "Not ready to tune",
           text: damage ? "You can look around, but Samson only builds and flashes on a good read." : dump.build_blocker,
         }
-      : { state: "good", title: "Ready to tune", text: "Samson can correct this ECU’s checksum, so a tune can be built and flashed." },
-    ...(dump.known === false
+      : only_calibration
+        ? { state: "good", title: "Ready to tune", text: "Samson can correct its checksum and build the file for another tool to write. To flash it with Samson, a full read of the ECU is needed." }
+        : { state: "good", title: "Ready to tune", text: "Samson can correct this ECU’s checksum, so a tune can be built and flashed." },
+    ...(dump.known === false && !only_calibration
       ? [{
           state: "look",
           title: "New software version",

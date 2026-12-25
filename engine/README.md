@@ -11,7 +11,8 @@ needs no Python.
 |---|---|---|
 | `bridge.py` | commands in, events out, one report per run | |
 | `image.py` | opens a dump, says whose it is and what is wrong with it, builds a tune on it | no |
-| `tabledefs.py` | the 26 tables, and the code by which each is found in any ECU | no |
+| `tabledefs.py` | the 27 tables, and the code by which each is found in any ECU | no |
+| `layouts.py` | where known software keeps everything, for a read that has only the calibration | no |
 | `dtc.py` | the ECU's own list of trouble codes, and which may be switched off | no |
 | `checksum.py`, `formats.py` | the ECU's checksums, and how its tables store numbers | no |
 | `live.py` | a session with the ECU: identify, read, flash, recover | yes |
@@ -28,8 +29,9 @@ sends one and waits for the answer, and `tech2_flash_kernel.py` loads the flash 
 `live.py` asks about: `fast`, whether it has the high bus speed, and `loads`, whether its messages are long enough to
 load a program into the ECU. Without `fast`, nothing is ever erased or written. That is checked before the ECU is asked
 anything, once more in the functions that write, and the flash program itself refuses, because over such an adapter
-it is never asked for the flash chip. Without `loads`, all that is left is to ask the ECU's own software who it is
-(Mode 3C, `image.TOLD`).
+it is never asked for the flash chip. Without `loads`, or without a flash program, all that is left is what the ECU's
+own software does by itself: it says who it is (Mode 3C, `image.TOLD`), and it hands out its calibration, four bytes
+at a time (Mode 23, `live.Session.read_slowly`).
 
 `flash-program/` is for the programs that run inside the ECU. Samson's own is there, but no real ECU has run it yet,
 so it is used only on request. The proven one is based on PCM Hammer's and **not included**. The
@@ -42,7 +44,8 @@ is found; the trouble codes and the checksums are found through the ECU's own co
 
 If a table is missing in a good read of some ECU, the app says which and why. Usually its compiler arranged the
 instructions differently: compare them with the line in `CODE`, loosen that line, and run the tests. Then add the
-software version to `KNOWN_SOFTWARE`.
+software version to `KNOWN_SOFTWARE`, and to `KNOWN` in `layouts.py`, so that reads of only the calibration can be tuned
+too. `test_tuner_engine.py` compares that with what the code of a full read says.
 
 ## How a flash works
 
@@ -63,7 +66,8 @@ maker's software and somebody's VIN. `tests/dumps.py` lists them. `test_live.py`
 the flash program that is not included; `test_live_own_program.py` runs the same tests with Samson's own.
 
 `test_ecu_code.py` builds tunes and lets the ECU's own routines judge them: at which engine speed the fuel goes off,
-and which mixture, idle speed and injector time come out. It also has the routine behind Mode 3C say who the ECU is.
+and which mixture, idle speed and injector time come out. It also has the routines behind Mode 3C, 23 and 27 say who the
+ECU is, hand out its memory and judge a key, and the simulated ECU has to answer the same.
 
 `npm run dev:sim` starts the app with the simulated cable and ECU, and `SIM_ADAPTER=obdlink npm run dev:sim` or
 `SIM_ADAPTER=elm327 npm run dev:sim` with another adapter. What that can't show is real timing, electrical noise,

@@ -11,14 +11,14 @@ from __future__ import annotations
 import random
 import sys
 
-from pcm_tuner import dtc, formats, tabledefs
+from pcm_tuner import dtc, formats, layouts, tabledefs
 from pcm_tuner.checksum import table_sum
 
 SOFTWARE, CALIBRATION = [(0, 0x4000), (0x20000, 0x90000), (0x90000, 0xC0000)], [(0x8000, 0x18A00)]
 #: What the first and the last cell of each table hold. Those in between lie on a line.
 VALUES = {
     "maf": (0.5, 240), "maf_trim": (1, 1), "air_model": (2, 240), "air_model_iat": (1.12, 0.8), "map_model": (30, 99),
-    "afr_open": (14.6, 11.8), "afr_open_ect": (0.8, 1), "spark_main": (8, 40), "spark_ect": (6, -4), "spark_iat": (3, -6),
+    "afr_open": (14.6, 11.8), "afr_open_ect": (0.8, 1), "rear_o2": (50, 50), "spark_main": (8, 40), "spark_ect": (6, -4), "spark_iat": (3, -6),
     "spark_idle": (12, 20), "spark_idle_ect": (5, -3), "pe_afr": (12.8, 10.5), "pe_ect": (0.9, 0.99), "pe_throttle": (60, 20),
     "pe_delay": (10, 10), "pe_skip": (30, 10), "pe_rpm": (5000, 5000), "rev_limit": (6600, 6300), "speed_limit": (200, 190),
     "idle_gear": (1300, 700), "idle_load": (1350, 750), "idle_park": (1400, 750), "inj_flow": (3.3, 3.3), "inj_volts": (1.33, 0.96),
@@ -96,7 +96,8 @@ def build() -> bytes:
     put("software", b"\x28\x7c" + long(spare) + b"\x31\xc2" + ram_word + b"\xbc\x78" + ram_word + b"\x63\x12\x10\x39" + long(off) + b"\x53\x00")
 
     # The trouble codes, and the check that every one of them goes through.
-    blocks = [put("calibration", bytes([0xC0 if code in CODES_ON else 0, 0]) + word(code)) for code in CODES_ON + CODES_OFF]
+    first = put("calibration", b"".join(bytes([0xC0 if code in CODES_ON else 0, 0]) + word(code) for code in CODES_ON + CODES_OFF))
+    blocks = [first + 4 * i for i in range(len(CODES_ON + CODES_OFF))]
     listed = put("software", b"".join(map(long, blocks)) + long(len(blocks)))
     put("software", b"\x20\x7c" + long(listed) + bytes.fromhex("48c445f04c0028521014ec88c0bc00000003"))
 
@@ -114,6 +115,14 @@ def build() -> bytes:
         img[spare_word:spare_word + 2] = word(-table_sum(bytes(img), ranges))
     assert free["calibration"] < 0x10000 and free["software"] < 0x90000
     return bytes(img)
+
+
+def layout(img: bytes) -> layouts.Layout:
+    """Where it keeps everything, in the form that layouts.py has it for real ones."""
+    names = {token[1:] for line in tabledefs.CODE for token in line.split() if token[0] == "@"}
+    found, codes = tabledefs._from_code(img)[0], dtc.enumerate_dtcs(img)
+    return layouts.Layout({name: found[name] for name in names}, (min(a for c in codes for a in c.addrs), sum(len(c.addrs) for c in codes)),
+                          CALIBRATION[0][1], tabledefs._spare_map(img))
 
 
 if __name__ == "__main__":

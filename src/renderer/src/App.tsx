@@ -71,7 +71,7 @@ export function App(): JSX.Element {
         {tab === "identify" && <IdentifyTab run={run} onOpen={openInTune} canOpenBackup={tune.dump !== null} />}
         {tab === "tune" && <TuneTab tune={tune} cableBusy={run.state.active} />}
         {tab === "codes" && <CodesTab tune={tune} onOpenDump={() => openInTune()} />}
-        {tab === "flash" && <FlashTab run={run} tune={tune} prepared={prepared} onPrepare={setPrepared} />}
+        {tab === "flash" && <FlashTab run={run} tune={tune} prepared={prepared} onPrepare={setPrepared} onCodes={() => setTab("codes")} />}
         {tab === "report" && <ReportTab run={run} />}
       </div>
       <StatusBar run={run.state} currentPhase={run.currentPhase} />

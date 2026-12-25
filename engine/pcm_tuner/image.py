@@ -1,4 +1,7 @@
-"""pcm_tuner.image — a full flash image: open it, say whose it is, check it, build a tune on it.
+"""pcm_tuner.image — a read of an ECU's flash: open it, say whose it is, check it, build a tune on it.
+
+It is all of the flash, or only the calibration, which is what every cable can read. Then the rest of the image is
+blank, and layouts.py knows what otherwise the software in it would tell.
 
 Offline only. Anything that goes wrong is raised as a Problem, worded for the user.
 """
@@ -12,6 +15,8 @@ from dataclasses import dataclass
 FLASH_SIZE = 0x100000
 SA3 = (0x8000, 0x10000)      # the 32 KB calibration sector the cable flasher reads and writes
 SA3_SIZE = SA3[1] - SA3[0]
+CAL = (0x8000, 0x20000)      # both sectors of the calibration. The ECU's own software gives out these, and no other flash
+CAL_SIZE = CAL[1] - CAL[0]
 SPARE = (0xE0000, 0xF0000)   # the unused sector a new calibration is copied through
 _SP_CPU, _SP_SWAPPED = b"\xff\xff\xc0\x00", b"\xff\xff\x00\xc0"   # reset stack pointer
 #: How a calibration describes itself: its code, what it was made for, 24 bytes from the start that car's
@@ -133,7 +138,7 @@ def told_identity(answers: dict[int, bytes]) -> Identity:
 
 @dataclass(frozen=True)
 class Dump:
-    """A full flash dump, normalized to the byte order the ECU's CPU sees."""
+    """A dump, as a full image in the byte order that the ECU's CPU sees."""
     path: str
     data: bytes
     swapped: bool        # the FILE is byte-swapped per 16-bit word (bench programmer)
@@ -146,6 +151,12 @@ class Dump:
     @property
     def order(self) -> str:
         return "swapped" if self.swapped else "cpu"
+
+    @property
+    def only_calibration(self) -> bool:
+        """It holds the calibration and nothing else: a read through the ECU's own software."""
+        from . import layouts
+        return layouts.only_calibration(self.data)
 
     @property
     def sha256(self) -> str:
@@ -170,16 +181,27 @@ def read_dump(path: str | None, sa3_path: str | None = None) -> Dump:
     if len(raw) == SA3_SIZE:
         raise Problem("this is a 32 KB calibration backup, not a full dump",
                       fix="open the full 1 MB dump of the same ECU first, then open this file")
+    from . import layouts
+    if len(raw) == FLASH_SIZE and layouts.only_calibration(raw) and _CAL_ID.search(raw, 0x10000, CAL[1]):
+        raw = raw[CAL[0]:CAL[1]]             # other tools fill it up to the size of the flash
+    if len(raw) == CAL_SIZE:
+        if not _CAL_ID.search(raw):
+            raise Problem("this does not look like the calibration of a PCM-32U", why="it does not say what it was made for",
+                          fix="open a calibration that Samson read, or a full 1 MB dump")
+        return _newer(path, b"\xFF" * CAL[0] + raw + b"\xFF" * (FLASH_SIZE - CAL[1]), False, sa3_path)
     if len(raw) != FLASH_SIZE:
         raise Problem(f"this file is {len(raw):,} bytes, not a full 1 MB dump",
                       why="table locations and checksums can only be verified against the whole flash",
-                      fix="open a full 1 MB (1,048,576 byte) dump")
+                      fix="open a full 1 MB (1,048,576 byte) dump, or a calibration of 96 KB that Samson read")
     if raw[:4] not in (_SP_SWAPPED, _SP_CPU):
         raise _dead_line(raw) or Problem("this does not look like a complete PCM-32U dump",
                                          why="the reset stack pointer at address 0 is not the one every PCM-32U has",
                                          fix="open a full dump that starts at address 0")
     swapped = raw[:4] == _SP_SWAPPED
-    data = swap(raw) if swapped else raw
+    return _newer(path, swap(raw) if swapped else raw, swapped, sa3_path)
+
+
+def _newer(path: str, data: bytes, swapped: bool, sa3_path: str | None) -> Dump:
     if not sa3_path:
         return Dump(path, data, swapped)
     data = with_sa3(data, read_file(sa3_path))
@@ -207,8 +229,14 @@ def checksum_state(img: bytes) -> tuple[dict[str, int], tuple[int, int]] | None:
 
 def _checksum_covers(img: bytes) -> dict[str, list[tuple[int, int]]] | None:
     """What each of the ECU's two checksums covers: A the software, B the calibration. In a damaged read the
-    list itself can be wrong, and a sum over nothing would come out right."""
-    from . import checksum as ck
+    list itself can be wrong, and a sum over nothing would come out right.
+
+    A read of only the calibration does not have that list. In every full read B ends exactly where the calibration does,
+    so if this software is not known, that is where the blank part begins."""
+    from . import checksum as ck, layouts
+    if layouts.only_calibration(img):
+        known, end = layouts.of(img), len(img.rstrip(b"\xFF"))
+        return {"B": [(CAL[0], known.end if known else end + end % 2)]} if end > SA3[1] else None
     try:
         a, b = (ck.parse_ranges(img, base) for base in ck.find_checksum_dir(img))
     except (ck.ChecksumError, IndexError):
@@ -226,9 +254,14 @@ def sums_ok(img: bytes) -> bool:
 
 def damage(img: bytes) -> Problem | None:
     """What is wrong with this read, or None if it passes the ECU's own checksum."""
+    from . import layouts
     state = checksum_state(img)
     if state and not any(state[0].values()):
         return None
+    if state and layouts.only_calibration(img):
+        return Problem("this read fails the calibration's own checksum",
+                       why="either some of it was read wrong or is missing, or it was changed without correcting the checksum",
+                       fix="read the calibration again. If the new file fails in the same way, the change is in the ECU itself")
     if problem := _dead_line(img):
         return problem
     again = "check the connection and read the whole ECU again"
@@ -324,15 +357,17 @@ class Tuned:
         return self.data[SA3[0]:SA3[1]]
 
 
-def build(img: bytes, edits: list[dict]) -> Tuned:
+def build(img: bytes, edits: list[dict], responsible: bool = False) -> Tuned:
     """Put edits {table, row, col, value} on a healthy image and correct its checksum. A trouble code is
-    a table of one cell named after it (P0724), which holds 1 while the code is on."""
+    a table of one cell named after it (P0724), which holds 1 while the code is on.
+
+    `responsible`: the user has said that they answer for switching emissions codes off. Without that it is refused."""
     from . import tabledefs
     if not edits:
         raise Problem("there are no edits to build")
     if problem := damage(img):
         raise problem                    # correcting the checksum of the result would hide it
-    changes, cells = _edited(img, edits)
+    changes, cells = _edited(img, edits, responsible)
     if not changes:
         raise Problem("every edit equals the value already in the dump")
     return _finish(img, img, changes, tabledefs.find_comp_slot(img), cells)
@@ -346,9 +381,9 @@ class ForEcu:
     reset_in: tuple[str, ...]    # and the tables and codes they are in
 
 
-def for_ecu(live: bytes, dump: bytes, edits: list[dict]) -> ForEcu:
+def for_ecu(live: bytes, dump: bytes, edits: list[dict], responsible: bool = False) -> ForEcu:
     """What to write to an ECU that holds `live`, for a tune made on `dump`: all that the app shows, as
-    it shows it, and all that it doesn't show as it is in the ECU.
+    it shows it, and all that it doesn't show as it is in the ECU. `responsible` as in build().
 
     So a cell that was edited and flashed before but has been reset since goes back, and something
     another tool put in since the dump was read, such as the DJTF's crank fix, survives."""
@@ -362,7 +397,7 @@ def for_ecu(live: bytes, dump: bytes, edits: list[dict]) -> ForEcu:
     if where(live) != where(dump):
         raise Problem("the ECU runs another calibration than the one in the open dump",
                       fix="read the whole ECU again and use that dump")
-    changes, cells = _edited(dump, edits)
+    changes, cells = _edited(dump, edits, responsible)
     shown = [(t.d.title, tuple(x for a in at for x in (a, a + 1))) for t in tables for at in t.words]
     shown += [(c.name, c.addrs) for c in codes]
     want = {a: dump[a] for _, at in shown for a in at} | changes
@@ -381,9 +416,20 @@ def for_ecu(live: bytes, dump: bytes, edits: list[dict]) -> ForEcu:
                   tuple(dict.fromkeys(reset)))
 
 
-def _edited(img: bytes, edits: list[dict]) -> tuple[dict[int, int], int]:
+def emissions_off(img: bytes, edits: list[dict]) -> list[str]:
+    """The emissions codes that these edits switch off."""
+    from . import dtc
+    off = {e.get("table") for e in edits if e.get("value") == 0}
+    return [c.name for c in dtc.enumerate_dtcs(img) if c.on and c.pcode in dtc.EMISSIONS and c.name in off]
+
+
+def _edited(img: bytes, edits: list[dict], responsible: bool) -> tuple[dict[int, int], int]:
     """({address: new byte}, cells that change) for edits made on `img`."""
     from . import dtc, formats, tabledefs
+    if (names := emissions_off(img, edits)) and not responsible:
+        raise Problem(f"this tune switches emissions codes off: {', '.join(names)}",
+                      why="in many places that is not allowed on public roads, so Samson does it only for somebody who has said that "
+                          "they know the rules where they live and answer for it", fix="say so in Codes, then try again")
     by_name = {t.d.name: t for t in tabledefs.resolve(img)[0]}
     codes = {c.name: c for c in dtc.enumerate_dtcs(img)}
     cells: dict[tuple, tuple[int, ...]] = {}       # (table, row, col) -> addresses it is stored at
@@ -433,7 +479,7 @@ def _finish(before: bytes, base: bytes, changes: dict[int, int], slot: int | Non
     for addr, byte in changes.items():
         buf[addr] = byte
     try:
-        comp = ck.compute_comp(base, changes, comp_slots={"B": slot})
+        comp = ck.compute_comp(base, changes, _checksum_covers(base) or {}, comp_slots={"B": slot})
     except ck.ChecksumError as err:
         raise Problem(f"checksum correction failed: {err}")
     for addr, word in comp.items():
