@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.1.0-alpha.7 — 2026-12-25
+
+**There is a button to turn flashing on.** It is in Flash, in Read, and in what the cable test says. Before, that took a
+terminal. Samson can then write to an ECU, and read all of one, until you turn it off again.
+
+It is off at first because no real ECU has run Samson's flash program yet, only simulated ones. **It can leave an ECU dead
+until its chip is written with a bench programmer**, so Samson asks you to accept that. Please try it on a spare ECU first:
+[how to do that, step by step](https://github.com/cooltrainersamson/samson-for-PCM32U/blob/main/engine/flash-program/BENCH_TEST.md).
+
+- Writing still takes a TOPDON X3. Over an OBDLink Samson can read a whole ECU, but never writes to it.
+- If the flash program can't be loaded into your ECU, Read offers the slow read of the calibration again, which doesn't need it.
+
 ## v0.1.0-alpha.6 — 2026-12-25
 
 Samson is now a tuning tool, and you can install it on Windows, Mac and Linux without building anything.

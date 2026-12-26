@@ -1,7 +1,7 @@
 // Packs the engine with a Python inside, so that the app needs none: engine/dist/pcm-tuner-engine. The app is shipped with it.
 //
-//   npm run build:engine                 for everyone. Samson's own flash program is in it, and is only used on request, because
-//                                        no real ECU has run it yet
+//   npm run build:engine                 for everyone. Samson's own flash program is in it, but somebody has to turn flashing on,
+//                                        because no real ECU has run it yet
 //   npm run build:engine -- --own-use    also with the one that may not be passed on, if you have it. Samson uses that by itself.
 //                                        Don't pass such a build on
 //
@@ -62,5 +62,5 @@ const problems = [
   !canFlash(onRequest) && "Samson's own flash program is not in it",
 ].filter(Boolean);
 if (problems.length > 0) stop(`engine/dist/pcm-tuner-engine: ${problems.join("; ")}`);
-const kind = ownUse ? "FOR YOUR OWN USE ONLY: it has the flash program that may not be passed on" : "flashes only on request";
+const kind = ownUse ? "FOR YOUR OWN USE ONLY: it has the flash program that may not be passed on" : "flashing is off until somebody turns it on";
 console.log(`engine/dist/pcm-tuner-engine: complete, ${tables} tables found, ${kind}. libusb: ${byItself.engine.libusb}`);

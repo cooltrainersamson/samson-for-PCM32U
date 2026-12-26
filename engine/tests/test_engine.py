@@ -15,6 +15,7 @@ from unittest import mock
 
 from pcm_tuner import bridge, dtc, formats, image, layouts, live, tabledefs
 from tests import made_up_ecu
+from tests.test_flash_program import FlashingIsOff
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ECU = made_up_ecu.build()
@@ -181,17 +182,18 @@ class Frames(unittest.TestCase):
         self.assertEqual(hashlib.sha256(b"".join(frames)).hexdigest(), "60f30719888504653656ec852ac61bed205d62a5c5efeb38ccb15ca88f810516")
 
 
+OFF = "reading a whole ECU and writing to one are turned off"
+
+
 @unittest.skipUnless(SIMULATOR, "needs pyusb, pyserial and unicorn")
-class WithoutTheFlashProgram(unittest.TestCase):
+class WhileFlashingIsOff(FlashingIsOff, unittest.TestCase):
     def setUp(self):
+        super().setUp()
         from pcm_tuner import sim
         plugged = sim.plugged_in(ECU)
         self.ecu = plugged.__enter__()
         self.addCleanup(plugged.__exit__, None, None, None)
-        for patch in (mock.patch.object(live, "PROGRAM", "flash-program/not-there.bin"),
-                      mock.patch.object(live, "PROVEN", {"flash-program/not-there.bin": "", live.LOADER: live.PROVEN[live.LOADER]})):
-            patch.start()
-            self.addCleanup(patch.stop)
+        self.addCleanup(setattr, bridge, "TESTED", None)
         self.events: list[dict] = []
         self.addCleanup(setattr, bridge.EM, "emit", bridge.EM.emit)
         bridge.EM.emit = self.events.append
@@ -203,9 +205,9 @@ class WithoutTheFlashProgram(unittest.TestCase):
         return {e["key"]: e["value"] for e in self.events if e["type"] == "result"}
 
     def test_the_cable_can_be_tested(self):
-        found, why = self.do("probe-cable")["cable_capability"], "reading a whole ECU and writing to one are switched off"
+        found = self.do("probe-cable")["cable_capability"]
         self.assertEqual((found["tier"], found["cable"], found["battery"]), ("VPW_4X", "TOPDON X3", 12.6))
-        self.assertEqual((found["cant_read"]["message"], found["cant_write"]["message"]), (why, why))
+        self.assertEqual((found["cant_read"]["message"], found["cant_write"]["message"]), (OFF, OFF))
         self.assertFalse(any(m[3] == 0x36 for m in self.ecu.log), "a cable test must not load anything")
 
     def test_the_ecu_can_be_identified(self):
@@ -214,17 +216,52 @@ class WithoutTheFlashProgram(unittest.TestCase):
         self.assertFalse(any(m[3] in (0x27, 0x34, 0x36) for m in self.ecu.log), "nothing is unlocked or loaded")
 
     def test_nothing_else_is_tried(self):
-        want = "reading a whole ECU and writing to one are switched off"
         for cmd, args in (("dump", {"path": os.path.join(HERE, "not-there.bin")}), ("backup", {"path": os.path.join(HERE, "not-there.bin")})):
             self.do(cmd, **args)
-            self.assertEqual([e["message"] for e in self.events if e["type"] == "error"], [want], cmd)
+            self.assertEqual([e["message"] for e in self.events if e["type"] == "error"], [OFF], cmd)
         self.assertEqual(self.ecu.log, [], "the ECU was not even asked anything")
 
     def test_the_app_is_told_when_it_starts(self):
         engine = self.do("ping")["engine"]
-        self.assertEqual(engine["flash_program_problem"]["message"], "reading a whole ECU and writing to one are switched off")
+        self.assertEqual((engine["flash_program_problem"]["message"], engine["flash_program_problem"]["turn_on"]), (OFF, True))
+        self.assertFalse(engine["own_program"])
         self.assertIn(engine["driver_problem"], (None, "libusb is missing"))
         self.assertEqual(engine["libusb"] is None, engine["driver_problem"] is not None)
+
+    def test_it_can_be_turned_on_and_off_again(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = os.path.join(folder, "all.bin")
+            self.do("probe-cable")
+            self.ecu.log.clear()
+            on = self.do("allow-flashing", on=True)
+            self.assertEqual((on["engine"]["flash_program_problem"], on["engine"]["own_program"]), (None, True))
+            self.assertEqual(on["cable_capability"], {"tier": "VPW_4X", "battery": 12.6, "cable": "TOPDON X3", "cant_read": None, "cant_write": None})
+            self.assertEqual(self.ecu.log, [], "the ECU is not asked anything for that")
+            self.assertTrue(self.do("dump", path=file)["dump_saved"]["checksum_ok"])
+            with open(file, "rb") as f:
+                self.assertEqual(f.read(), ECU)
+            self.assertIsNone(self.ecu.kernel, "and it is back on its own software")
+        off = self.do("allow-flashing", on=False)
+        self.assertEqual((off["engine"]["flash_program_problem"]["message"], off["engine"]["own_program"]), (OFF, False))
+        self.assertEqual((off["cable_capability"]["cant_read"]["turn_on"], off["cable_capability"]["cant_write"]["turn_on"]), (True, True))
+        self.ecu.log.clear()
+        self.test_nothing_else_is_tried()
+
+    def test_only_a_clear_yes_turns_it_on(self):
+        for args in ({}, {"on": None}, {"on": 1}, {"on": "true"}, {"on": False}):
+            self.assertEqual(self.do("allow-flashing", **args)["engine"]["flash_program_problem"]["message"], OFF, args)
+
+    def test_a_cable_is_only_mentioned_if_one_was_tested(self):
+        self.assertNotIn("cable_capability", self.do("allow-flashing", on=True))
+        self.do("probe-cable")
+        self.ecu.cable.unplugged = True
+        self.do("probe-cable")
+        self.assertNotIn("cable_capability", self.do("allow-flashing", on=False), "that one is gone")
+
+    def test_a_copy_without_any_flash_program(self):
+        with mock.patch.object(live, "OWN_PROGRAM", "flash-program/not-there-either.bin"):
+            problem = self.do("allow-flashing", on=True)["engine"]["flash_program_problem"]
+        self.assertEqual((problem["message"], problem["turn_on"]), ("a part of Samson is missing: not-there-either.bin", False))
 
 
 if __name__ == "__main__":

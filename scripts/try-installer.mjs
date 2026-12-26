@@ -1,5 +1,5 @@
 // Installs what electron-builder made for this system, starts it, and has it do some work: does the app come up, does it have
-// a working engine with it, and can it open and tune a dump? Nothing of this needs a cable.
+// a working engine with it, can it open and tune a dump, and can flashing be turned on? Nothing of this needs a cable.
 //
 //   npm run dist:mac (or dist:win, dist:linux), then: npm run try:installer [-- options for the app]
 //
@@ -114,12 +114,12 @@ function check(what, ok, seen) {
   failed ||= !ok;
 }
 
-/** Start the app, and wait until it shows something. */
-async function start(command, env) {
+/** Start the app, and wait until it shows something. It remembers what it was told in an earlier start. */
+async function start(command) {
   const port = PORT + starts++;
-  const options = [...process.argv.slice(2), `--remote-debugging-port=${port}`, `--user-data-dir=${join(work, `profile-${port}`)}`];
+  const options = [...process.argv.slice(2), `--remote-debugging-port=${port}`, `--user-data-dir=${join(work, "profile")}`];
   console.log(`${command} ${options.join(" ")}`);
-  app = spawn(command, options, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } });
+  app = spawn(command, options, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, SAMSON_OWN_PROGRAM: "" } });
   app.on("error", (err) => (said += err));
   for (const stream of [app.stdout, app.stderr]) stream.on("data", (text) => (said += text));
   const { evaluate, picture } = await page(port);
@@ -135,7 +135,15 @@ async function start(command, env) {
       });
       window.samson.sendCommand({ id, cmd: ${JSON.stringify(cmd)}, args: ${JSON.stringify(args ?? {})} });
     })`);
-  return { ask, evaluate, picture };
+  // By what is on it. A tab has a second line.
+  const button = (label) =>
+    `[...document.querySelectorAll("button")].find((b) => b.innerText === ${JSON.stringify(label)} || b.innerText.startsWith(${JSON.stringify(`${label}\n`)}))`;
+  const click = async (label) => {
+    await evaluate(`${button(label)}.click()`);
+    await sleep(300);
+  };
+  const enabled = (label) => evaluate(`${button(label)}?.disabled === false`);
+  return { ask, evaluate, picture, click, enabled, text: () => evaluate("document.body.innerText") };
 }
 
 async function stop() {
@@ -149,12 +157,12 @@ async function stop() {
 try {
   const [file, command] = await install();
   console.log(file);
-  const { ask, evaluate, picture } = await start(command, { SAMSON_OWN_PROGRAM: "" });
+  const { ask, evaluate, picture, click, enabled, text } = await start(command);
   await picture("connect");
-  check("it is this version", (await evaluate(`document.body.innerText`)).includes(`v${version}`), version);
+  check("it is this version", (await text()).includes(`v${version}`), version);
   const { engine } = await ask("ping");
   check("the engine and its cable driver are complete", engine?.driver_problem === null && /_internal/.test(engine.libusb), engine);
-  check("it can't flash by itself", Boolean(engine?.flash_program_problem), engine);
+  check("flashing is off", engine?.flash_program_problem?.turn_on === true, engine);
 
   // Not everybody has a folder with a plain name.
   const folder = join(work, "José's ECU öäü 車");
@@ -169,16 +177,28 @@ try {
   const cable = await ask("probe-cable");
   check("it looks for a cable", cable.error === "no cable found" || Boolean(cable.cable_capability), cable);
 
-  await evaluate(`[...document.querySelectorAll("button")].find((b) => b.innerText.startsWith("Read\\n")).click()`);
-  await sleep(300);
+  await click("Read");
   await picture("read");
-  const read = await evaluate(`document.body.innerText`);
-  check("the Read screen offers what works without the flash program", read.includes("Read calibration…") && read.includes("switched off"), read);
+  check("Read offers what works while flashing is off", (await enabled("Read calibration…")) && !(await enabled("Read ECU…")), await text());
 
+  // Somebody turns it on. That takes a yes, and it is still on the next time.
+  await click("Turn on flashing…");
+  await picture("turn-on");
+  const asks = await evaluate(`document.querySelector("dialog").open`);
+  check("it asks first", asks && !(await enabled("Turn on flashing")), await text());
+  await evaluate(`document.querySelector("dialog input[type=checkbox]").click()`);
+  await sleep(300);
+  await click("Turn on flashing");
+  await until("Read ECU…", 30, () => enabled("Read ECU…"));
   await stop();
-  const onRequest = await start(command, { SAMSON_OWN_PROGRAM: "1" });
-  const asked = (await onRequest.ask("ping")).engine;
-  check("it can flash on request", asked?.flash_program_problem === null && asked.driver_problem === null, asked);
+  const again = await start(command);
+  const on = (await again.ask("ping")).engine;
+  check("flashing is on, also after a restart", on?.flash_program_problem === null && on.own_program && on.driver_problem === null, on);
+  await again.click("Flash");
+  await again.picture("flash");
+  await again.click("Turn off");
+  await until("flashing to be off", 30, async () => (await again.ask("ping")).engine.flash_program_problem?.turn_on);
+  check("and it can be turned off", await again.enabled("Turn on flashing…"), await again.text());
 } catch (err) {
   console.log(`FAIL ${err.stack}\nThe app said:\n${said}`);
   failed = true;

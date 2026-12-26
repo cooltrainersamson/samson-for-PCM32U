@@ -123,6 +123,7 @@ STOP = Stop()
 SESSION = None                  # the live.Session a flash keeps open between its two commands
 PORT: str | None = None         # the serial port that the cable is on, if it was not found by itself
 CHOSEN: str | None = None       # the one that the user last said it is on. Kept until the app closes
+TESTED: tuple | None = None     # what live.Session.probe() said about the cable that was tested last
 #: A write was cut off, and the ECU lives only as long as it has power. Only an ECU that proves to have a whole
 #: calibration ends this: not a cable that is gone, and not a new start, because the app remembers it for us.
 UNFINISHED = os.environ.get("SAMSON_UNFINISHED") == "1"
@@ -152,18 +153,43 @@ def command(phase: str):
 @command("init")
 def cmd_ping(_args) -> None:
     """Whether this engine is complete. The app asks when it starts, and the packaging script on a fresh build."""
-    from . import live
-    problem = live.driver_problem()
-    if problem is None:
-        from .transport import libusb
-    EM.result("init", "engine", {"driver_problem": problem, "flash_program_problem": _told(live.flash_program_problem()),
-                                 "libusb": None if problem else libusb()})
+    _tell_engine()
     if UNFINISHED:
         _tell(busy=SESSION is not None)
 
 
+@command("init")
+def cmd_allow_flashing(args) -> None:
+    """Somebody turned flashing on or off: args.on. The app remembers it, and says it again whenever it starts the engine."""
+    from . import live
+    live.allow_own_program(args.get("on") is True)
+    _tell_engine()
+    _tell_cable()
+
+
+def _tell_engine() -> None:
+    from . import live
+    problem = live.driver_problem()
+    if problem is None:
+        from .transport import libusb
+    EM.result("init", "engine", {"driver_problem": problem, "libusb": None if problem else libusb(),
+                                 "flash_program_problem": _told(live.flash_program_problem()),
+                                 "own_program": live.PROGRAM == live.OWN_PROGRAM})
+
+
+def _tell_cable() -> None:
+    """What can be done over the cable that was tested last. That is another answer once flashing is on."""
+    from . import live
+    if TESTED:
+        cable, found = TESTED
+        EM.result("connect", "cable_capability", found | {"cable": cable.name, "cant_read": _told(live.reading_problem(cable)),
+                                                          "cant_write": _told(live.writing_problem(cable))})
+
+
 def _told(p: Problem | None) -> dict | None:
-    return {"message": p.message, "why": p.why, "fix": p.fix} if p else None
+    """`turn_on`: turning flashing on is all it takes."""
+    from . import live
+    return {"message": p.message, "why": p.why, "fix": p.fix, "turn_on": isinstance(p, live.TurnedOff)} if p else None
 
 
 @command("locate")
@@ -374,12 +400,12 @@ def cmd_probe_cable(args) -> None:
 
     args.port: the serial port that the adapter is on, if Samson does not find it by itself. Without that it looks for a
     cable it knows, and then on the port that was named before. The other commands use what was found here."""
-    global CHOSEN
+    global CHOSEN, TESTED
     from . import live
     if SESSION is not None:
         raise Problem("a session with the ECU is already open")
     named = args.get("port")
-    CHOSEN = named or CHOSEN
+    CHOSEN, TESTED = named or CHOSEN, None
 
     def probe(port):
         global PORT
@@ -387,16 +413,16 @@ def cmd_probe_cable(args) -> None:
         return live.Session(EM, STOP.is_set, "identity", port, UNFINISHED).probe()
     try:
         try:
-            found = probe(named)
+            TESTED = probe(named)
         except live.NoCable:
             # Nothing that Samson knows. If the port that was named before is there, the adapter is still on that.
             if named or CHOSEN not in [p["port"] for p in live.serial_ports()]:
                 raise
-            found = probe(CHOSEN)
+            TESTED = probe(CHOSEN)
     except live.NoCable:
         EM.result("connect", "ports", live.serial_ports())
         raise
-    EM.result("connect", "cable_capability", found | {k: _told(found[k]) for k in ("cant_read", "cant_write")})
+    _tell_cable()
 
 
 @live_command("Identify", "identify")
@@ -662,6 +688,7 @@ def _tail(s: str | None, n: int) -> str | None:
 
 COMMANDS = {
     "ping": cmd_ping,
+    "allow-flashing": cmd_allow_flashing,
     "locate": cmd_locate,
     "build-image": cmd_build_image,
     "probe-cable": cmd_probe_cable,

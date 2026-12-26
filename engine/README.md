@@ -34,8 +34,9 @@ own software does by itself: it says who it is (Mode 3C, `image.TOLD`), and it h
 at a time (Mode 23, `live.Session.read_slowly`).
 
 `flash-program/` is for the programs that run inside the ECU. Samson's own is there and in the installers, but no real
-ECU has run it yet, so it is used only on request. The proven one is based on PCM Hammer's and **not included**. The
-[README](flash-program/README.md) there says why, and what works without it.
+ECU has run it yet, so it is only used once somebody has turned flashing on in the app (`allow-flashing` in `bridge.py`).
+The proven one is based on PCM Hammer's and **not included**. The [README](flash-program/README.md) there says why, and
+what works without it.
 
 ## An ECU nobody has seen
 

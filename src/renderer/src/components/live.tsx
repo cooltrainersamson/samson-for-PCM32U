@@ -1,10 +1,10 @@
 // Shared by the screens that work with the ECU: their look, the steps of a run as they happen,
-// and what went wrong.
-import type { CSSProperties, JSX, ReactNode } from "react";
+// what went wrong, and the button that turns flashing on.
+import { useId, useRef, useState, type CSSProperties, type JSX, type ReactNode } from "react";
 import { sentence } from "@shared/text";
 import { PHASE_LABELS, type PhaseId, type Reason } from "@shared/ipc/events";
 import { C, FONT_SANS } from "../tokens";
-import { reasonAgainst, type Results, type Run, type RunState } from "../useRun";
+import { reasonAgainst, type Run, type RunState } from "../useRun";
 import { PhaseCard } from "./PhaseCard";
 import { WireLog } from "./WireLog";
 
@@ -86,20 +86,82 @@ export function Problems({ state }: { state: RunState }): JSX.Element | null {
 }
 
 /** Where reading or writing would start: why that is not possible, if so. */
-export function CantReachEcu({ what, results }: { what: "cant_read" | "cant_write"; results: Results }): JSX.Element | null {
-  const reason = reasonAgainst(what, results);
+export function CantReachEcu({ what, state }: { what: "cant_read" | "cant_write"; state: RunState }): JSX.Element | null {
+  const reason = reasonAgainst(what, state.results);
   if (!reason) return null;
   return (
     <div role="status" style={{ ...ui.card, borderColor: C.yellow }}>
-      <Explained {...reason} />
-      {results.cable_capability?.[what] && (
+      <Obstacle reason={reason} busy={state.active} />
+      {state.results.cable_capability?.[what] && !reason.turn_on && (
         <div style={{ fontSize: 13, lineHeight: 1.6, color: C.textMed }}>If you plug in another cable, test it in Connect first.</div>
       )}
     </div>
   );
 }
 
-export function Explained({ message, why, fix }: Reason): JSX.Element {
+/** Why something can't be done, next to the button that changes that, if there is one. */
+export function Obstacle({ reason, busy }: { reason: Reason; busy: boolean }): JSX.Element {
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+      <div style={{ flex: 1 }}><Explained {...reason} /></div>
+      {reason.turn_on && <TurnOnFlashing disabled={busy} />}
+    </div>
+  );
+}
+
+const BENCH_TEST = "https://github.com/cooltrainersamson/samson-for-PCM32U/blob/main/engine/flash-program/BENCH_TEST.md";
+
+/** No real ECU has run Samson's own flash program yet. So before it is turned on, somebody has to accept what that means. */
+function TurnOnFlashing({ disabled }: { disabled: boolean }): JSX.Element {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [accepted, setAccepted] = useState(false);
+  const title = useId();
+  const ask = (): void => {
+    setAccepted(false);
+    dialog.current?.showModal();
+  };
+  const turnOn = (): void => {
+    dialog.current?.close();
+    void window.samson.allowFlashing(true);
+  };
+  return (
+    <>
+      <button style={ui.secondary} disabled={disabled} onClick={ask}>Turn on flashing…</button>
+      <dialog
+        ref={dialog}
+        aria-labelledby={title}
+        style={{ width: 520, padding: 24, background: C.surface, color: C.text, border: `1px solid ${C.borderActive}`, borderRadius: 10, fontSize: 14, lineHeight: 1.6 }}
+      >
+        <h2 id={title} style={ui.h2}>Turn on flashing?</h2>
+        <p style={{ margin: "10px 0" }}>
+          Samson can then write to an ECU, and read all of one. Both take a small program that runs inside the ECU. So far
+          only simulated ECUs have run Samson’s, no real one.
+        </p>
+        <ul style={{ margin: 0, paddingLeft: 20, color: C.textMed }}>
+          <li>
+            <strong style={{ color: C.orangeLight }}>It can leave an ECU dead.</strong> Then only a bench programmer can bring
+            it back.
+          </li>
+          <li>
+            <strong style={{ color: C.text }}>Try it on a spare ECU first</strong>, on the bench.{" "}
+            <a href={BENCH_TEST} target="_blank" rel="noreferrer" style={{ color: C.tiffany }}>This is how, step by step</a>
+          </li>
+          <li>Writing takes a TOPDON X3. Over an OBDLink Samson only reads.</li>
+        </ul>
+        <label style={{ display: "flex", gap: 10, margin: "16px 0 20px", cursor: "pointer" }}>
+          <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
+          I know that this can ruin an ECU, and I take that risk.
+        </label>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
+          <button style={ui.secondary} onClick={() => dialog.current?.close()}>Cancel</button>
+          <button style={ui.caution} disabled={!accepted} onClick={turnOn}>Turn on flashing</button>
+        </div>
+      </dialog>
+    </>
+  );
+}
+
+function Explained({ message, why, fix }: Reason): JSX.Element {
   return (
     <div style={{ fontSize: 13, lineHeight: 1.6 }}>
       <strong style={{ color: C.text }}>{sentence(message)}</strong>

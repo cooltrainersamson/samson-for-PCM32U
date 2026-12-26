@@ -37,19 +37,21 @@ from .image import (CAL, FLASH_SIZE, IDENTITY_AREAS, SA3, SA3_SIZE, SPARE, TOLD,
 BLOCK = 0x400                       # flash is read in blocks of this, each in one piece or more: see _read_block
 FLASH_CHIP = 0x00012258             # AM29F800BB
 UPPER, LOWER = 0x90000, 0x10000     # the same place, if only half of the flash were mapped
-#: The flash program and its loader, byte for byte as they wrote a car in July 2026.
-PROGRAM, LOADER = "flash-program/pcm32u_write_kernel.bin", "flash-program/stage1.bin"
+#: The flash program that wrote a car in July 2026. It may not be passed on, so hardly any copy of Samson has it.
+CAR_PROGRAM = "flash-program/pcm32u_write_kernel.bin"
+#: Samson's own. Every copy has it, but so far only simulated ECUs have run it.
+OWN_PROGRAM = "flash-program/samson_flash.bin"
+#: What starts either of them. It wrote a car too.
+LOADER = "flash-program/stage1.bin"
+#: No other versions than these are ever loaded.
 PROVEN = {
-    PROGRAM: "b5a2470b92570d25ac087e8ab9d96425686e28a071a28b3cbfb1fb53006d87c7",
+    CAR_PROGRAM: "b5a2470b92570d25ac087e8ab9d96425686e28a071a28b3cbfb1fb53006d87c7",
+    OWN_PROGRAM: "fb4210a5640ca3c22c908c5c03cc9b0d220e0b9cc335baab39c82815041f9e76",
     LOADER: "a05c469d7018cf74f804409539d2428a60f919a04a406d1d2e71ee3622af19f7",
 }
-#: Samson's own flash program. Every copy has it, but so far only simulated ECUs have run it. Until a real one has, it is
-#: used on request only: with SAMSON_OWN_PROGRAM=1.
-OWN_PROGRAM = "flash-program/samson_flash.bin"
-if os.environ.get("SAMSON_OWN_PROGRAM") == "1":
-    del PROVEN[PROGRAM]
-    PROGRAM = OWN_PROGRAM
-    PROVEN[PROGRAM] = "fb4210a5640ca3c22c908c5c03cc9b0d220e0b9cc335baab39c82815041f9e76"
+#: The one that is used. Until a real ECU has run Samson's own, somebody has to turn that on: with the button in the app,
+#: see allow_own_program(), or with SAMSON_OWN_PROGRAM=1, which takes it even where the other one is there.
+PROGRAM = OWN_PROGRAM if os.environ.get("SAMSON_OWN_PROGRAM") == "1" else CAR_PROGRAM
 
 _QUIET, _NORMAL, _TESTER = (bytes.fromhex(h) for h in ("6cfef02800", "6cfef020", "8cfef03f"))
 _SEED, _KEY = bytes.fromhex("6c10f02701"), bytes.fromhex("6c10f02702")
@@ -78,18 +80,38 @@ class NoCable(Problem):
     """There is no cable, or none that works."""
 
 
+class TurnedOff(Problem):
+    """Samson can do it, as soon as somebody turns flashing on."""
+
+    def __init__(self):
+        super().__init__("reading a whole ECU and writing to one are turned off",
+                         why="they take a small program that runs inside the ECU. Samson has one, but no real ECU has run it yet",
+                         fix="turn flashing on, or read the calibration, tune that, and build the file to write with another tool")
+
+
 def unfinished() -> Interrupted:
     return Interrupted("the write is not finished", why="the ECU's calibration may be incomplete, and it can't start "
                        "on an incomplete one. It is still running the flash program, so this can be fixed", fix=KEEP_POWER)
 
 
+def _path(name: str) -> str:
+    return os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), name)
+
+
+def allow_own_program(yes: bool) -> None:
+    """Somebody turned flashing on, or off again. If the program that has written a car is there, it stays that one."""
+    global PROGRAM
+    if not yes:
+        PROGRAM = CAR_PROGRAM
+    elif not os.path.exists(_path(CAR_PROGRAM)):
+        PROGRAM = OWN_PROGRAM
+
+
 def _proven(name: str) -> bytes:
-    path = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), name)
+    path = _path(name)
     if not os.path.exists(path):
-        raise Problem("reading a whole ECU and writing to one are switched off",
-                      why="they take a small program that runs inside the ECU. Samson has one, but no real ECU has run it yet",
-                      fix="you can read the calibration, tune that, and build the file to write with another tool. If you have a "
-                          "spare ECU to try the program on, engine/flash-program on Samson's GitHub page says how to switch it on")
+        raise TurnedOff() if name == CAR_PROGRAM else Problem(f"a part of Samson is missing: {os.path.basename(name)}",
+                                                              fix="install Samson again; nothing was sent to the ECU")
     data = read_file(path)
     if hashlib.sha256(data).hexdigest() != PROVEN[name]:
         raise Problem(f"{os.path.basename(name)} is not the version that was proven "
@@ -113,7 +135,7 @@ def reading_problem(cable) -> Problem | None:
                        why="the adapter only has the normal bus speed, and the flash program in this copy has only ever run at high speed",
                        fix="read its calibration instead: that has everything a tune changes. For the whole ECU, use a TOPDON X3, or "
                            "Samson's own flash program, which is still on trial. engine/flash-program on Samson's GitHub page says "
-                           "how to switch it on")
+                           "how to use it")
     return None
 
 
@@ -433,8 +455,8 @@ class Session:
             K.k_req(t, K.build_transfer_data(SA3[0], b"\xBF\xFF", tt=0x44, safe=False))     # write test, writes nothing
         self.say.phase("init", "ok", "The flash program is running")
 
-    def probe(self) -> dict:
-        """What this cable can do with this ECU. Loads nothing and changes nothing."""
+    def probe(self) -> tuple:
+        """Which cable this is, and how it reaches this ECU. Loads nothing and changes nothing."""
         self.say.phase("connect", "running", "Opening the cable")
         try:
             self._open_cable()
@@ -458,8 +480,7 @@ class Session:
             "VPW_4X": "The cable, the ECU and high speed all work",
             "VPW_1X": "The ECU answers, but not at high speed" if cable.fast else "The adapter and the ECU work, at the normal bus speed",
             "NONE": "The cable works, but the ECU does not answer"}[tier])
-        return {"tier": tier, "battery": self.battery, "cable": cable.name,
-                "cant_read": reading_problem(cable), "cant_write": writing_problem(cable)}
+        return cable, {"tier": tier, "battery": self.battery}
 
     # ---- reading ----------------------------------------------------------------------------
     def read(self, lo: int, hi: int, phase: str | None = None) -> bytes:
@@ -584,7 +605,7 @@ class Session:
             if refused and no == r[-2]:
                 raise Problem("this ECU does not hand out its calibration", why=f"its own software refuses, with code {no:02X}. The "
                               "ECUs that Samson knows all do it", fix="please save the report and send it, so that Samson can learn "
-                              "about this one. With a flash program, Samson may still be able to read it over a TOPDON X3 or an OBDLink")
+                              "about this one. With flashing turned on, Samson may still be able to read it over a TOPDON X3 or an OBDLink")
             no = r[-2] if refused else None
             self.say.wire("info", f"no good answer for 0x{addr:06X}, asking again")
             self._clear_the_line()
@@ -754,9 +775,9 @@ def driver_problem() -> str | None:
 
 
 def flash_program_problem() -> Problem | None:
-    """Why this copy can only test the cable, or None if it can read and write too."""
+    """Why Samson can't load a flash program now, or None if it can."""
     try:
-        for name in PROVEN:
+        for name in (PROGRAM, LOADER):
             _proven(name)
     except Problem as p:
         return p

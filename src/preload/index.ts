@@ -19,6 +19,8 @@ export interface SamsonApi {
   openTune(): Promise<{ path: string; text: string } | null>;
   /** Send a command to the persistent Python engine worker. */
   sendCommand(cmd: Command): Promise<void>;
+  /** Turn flashing on or off, until somebody changes it again. The engine then says anew what it can do. */
+  allowFlashing(on: boolean): Promise<void>;
   cancelRun(): Promise<void>;
   saveReport(markdown: string, suggestedFilename: string): Promise<string | null>;
   onEvent(callback: (event: RunEvent) => void): () => void;
@@ -36,6 +38,7 @@ const api: SamsonApi = {
     ipcRenderer.invoke("samson:saveTune", { text, suggestedPath }),
   openTune: () => ipcRenderer.invoke("samson:openTune"),
   sendCommand: (cmd) => ipcRenderer.invoke("samson:sendCommand", cmd),
+  allowFlashing: (on) => ipcRenderer.invoke("samson:allowFlashing", on),
   cancelRun: () => ipcRenderer.invoke("samson:cancelRun"),
   saveReport: (markdown, suggestedFilename) =>
     ipcRenderer.invoke("samson:saveReport", { markdown, suggestedFilename }),

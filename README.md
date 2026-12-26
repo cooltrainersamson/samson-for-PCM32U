@@ -8,11 +8,10 @@ the OBD-II port, edits its fuel and spark tables, and writes the result back.
 > identify the ECU, read its calibration [over any cable](#supported-hardware), tune it, switch
 > trouble codes, and build files for a bench programmer or another cable tool.
 >
-> **Writing to an ECU and reading a whole one are switched off for now.** They take a small
-> program that runs inside the ECU. [Samson's own](engine/flash-program/README.md) is included, but
-> no real ECU has run it yet. That page says how to switch it on; the first ECU should be a
-> spare one on the bench. The program that has written a car is based on PCM Hammer's,
-> whose license doesn't allow passing it on.
+> **Writing to an ECU and reading a whole one are off until you [turn flashing on](#turning-flashing-on).**
+> They take a small program that runs inside the ECU. [Samson's own](engine/flash-program/README.md) is
+> included, but no real ECU has run it yet, so the first one should be a spare on the bench. The program
+> that has written a car is based on PCM Hammer's, whose license doesn't allow passing it on.
 >
 > **The app has not written to a car yet.** Its way of writing was used on one car from
 > the command line, and the app has been tested against a simulated ECU that runs
@@ -35,7 +34,7 @@ platform — the Delphi PCM32U — by providing an open, auditable, cross-platfo
 diagnostic tool that owners can run on their own hardware, against their own
 vehicles, to understand their own property.
 
-Samson started out read-only. With its flash program switched on it can now also write
+Samson started out read-only. With flashing turned on it can now also write
 a calibration to the ECU; [Safety](#safety) says how it keeps a write from leaving an
 ECU dead, and what it can't protect you from.
 
@@ -88,7 +87,7 @@ installs it when you quit. On a Mac it only tells you.
 1. **Connect** tests the cable and the ECU, and says what Samson can do with
    [that cable](#supported-hardware).
 2. **Read** shows which ECU it is, saves all 1 MB of it (about 6 minutes) or backs
-   up only the 32 KB calibration (under a minute). Without the flash program, or over
+   up only the 32 KB calibration (under a minute). While flashing is off, or over
    other cables, it reads [only the calibration](#only-the-calibration), which takes 15
    to 45 minutes. Reading changes nothing.
 3. **Tune** edits the calibration tables of a saved read.
@@ -96,8 +95,9 @@ installs it when you quit. On a Mac it only tells you.
 5. **Flash** writes the tune to the ECU, or puts an earlier calibration back.
 6. **Report** has the steps and the wire log of the last run, to save or share.
 
-Flashing and reading a whole ECU take a [flash program](engine/flash-program/README.md), which is switched off for now.
-Identifying an ECU and reading its calibration take none: then Samson asks the ECU's own software.
+Flashing and reading a whole ECU take a [flash program](engine/flash-program/README.md), and that is off until you
+[turn flashing on](#turning-flashing-on). Identifying an ECU and reading its calibration take none: then Samson asks the
+ECU's own software.
 
 ### Tune
 
@@ -181,14 +181,24 @@ Writing takes two steps:
 
 The backup, the calibration that was written and a report are saved next to your dump.
 
+#### Turning flashing on
+
+Click **Turn on flashing…** in **Flash** or **Read**. Samson says what that means and asks you to accept it. After that it
+can flash and read whole ECUs, also the next time you start it, until you click **Turn off** in **Flash**.
+
+It is off at first because it uses [Samson's own flash program](engine/flash-program/README.md), which has only run in
+simulated ECUs so far. If that fails in the wrong moment, the ECU is dead until its chip is written with a bench programmer.
+So try it on a spare ECU first: [BENCH_TEST.md](engine/flash-program/BENCH_TEST.md) says how, step by step, and which of the
+steps can do harm.
+
 ## Supported hardware
 
-What is in the last two columns takes a [flash program](engine/flash-program/README.md), which is switched off for now.
+What is in the last two columns works once you have [turned flashing on](#turning-flashing-on).
 
 | Cable | Identify, read the calibration | Read a whole ECU | Flash |
 | --- | --- | --- | --- |
 | **TOPDON RLink X3** | yes | yes | yes |
-| **OBDLink** SX, EX, LX, MX+ (not CX) | yes | about 18 minutes, and only with [Samson's own flash program](engine/flash-program/README.md#samsons-own) | never |
+| **OBDLink** SX, EX, LX, MX+ (not CX) | yes | yes, in about 18 minutes | never |
 | **ELM327** and its copies, USB or Bluetooth | yes | no | never |
 
 * **Why not flash over all of them?** Samson only flashes at the high bus speed, 41.6 kbit/s.
@@ -227,13 +237,14 @@ What is in the last two columns takes a [flash program](engine/flash-program/REA
 If you have a bench programmer, read the whole ECU with that, and open this read in **Tune**. Then
 you also get a 1 MB image to write back with it.
 
-With the [flash program](engine/flash-program/README.md) switched on and a TOPDON X3, Samson does all of it:
+With a TOPDON X3, Samson can do all of it:
 
-1. **Read:** click **Read ECU…**. This read is your way back, so keep a copy somewhere
-   else. Samson won't flash an ECU without a good full read of it.
-2. Click **Open it in Tune** and make your edits.
-3. **Flash:** click **Prepare the flash**, read what it says, then **Write to the ECU**.
-4. Key off for ten seconds, then start the engine.
+1. **Read:** click **Turn on flashing…** and [read what it says](#turning-flashing-on). You only do this once.
+2. Click **Read ECU…**. This read is your way back, so keep a copy somewhere else. Samson won't flash
+   an ECU without a good full read of it.
+3. Click **Open it in Tune** and make your edits.
+4. **Flash:** click **Prepare the flash**, read what it says, then **Write to the ECU**.
+5. Key off for ten seconds, then start the engine.
 
 To go back, choose **Put a calibration back…** in Flash and pick the
 `.before.sa3.bin` file.
@@ -304,9 +315,9 @@ The tests, the simulated ECU and packaging need `engine/requirements-dev.txt` in
 Set `PCM_TUNER_PYTHON` to use another Python. The installers for all systems are made
 on GitHub: [release.yml](.github/workflows/release.yml) says how.
 
-The simulated ECU really runs the flash program, on an emulated processor. With
-`SAMSON_OWN_PROGRAM=1 npm run dev:sim` you can try everything, flashing included. Add
-`SIM_ADAPTER=obdlink` or `SIM_ADAPTER=elm327` to see what those adapters can do.
+The simulated ECU really runs the flash program, on an emulated processor. So with
+`npm run dev:sim` you can try everything, flashing included. Put
+`SIM_ADAPTER=obdlink` or `SIM_ADAPTER=elm327` in front to see what those adapters can do.
 
 ## Architecture
 

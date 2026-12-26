@@ -74,21 +74,23 @@ except BUILD.CantBuild:
     ASSEMBLER = None
 
 
-def _asked_for() -> dict[str, str]:
-    """PROVEN in live.py, if it is asked for this program."""
-    with mock.patch.dict(os.environ, SAMSON_OWN_PROGRAM="1"):
-        spec = importlib.util.find_spec("pcm_tuner.live")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    return module.PROVEN
-
-
 class OwnProgram:
     """Goes in front of a test case. Samson then uses its own flash program, also as a process of its own."""
 
     def setUp(self):
-        for patch in (mock.patch.object(live, "PROGRAM", live.OWN_PROGRAM), mock.patch.object(live, "PROVEN", _asked_for()),
-                      mock.patch.dict(os.environ, SAMSON_OWN_PROGRAM="1")):
+        for patch in (mock.patch.object(live, "PROGRAM", live.OWN_PROGRAM), mock.patch.dict(os.environ, SAMSON_OWN_PROGRAM="1")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        super().setUp()
+
+
+class FlashingIsOff:
+    """Goes in front of a test case. This copy of Samson only has its own flash program, as the ones that people download, and
+    nobody has turned that on."""
+
+    def setUp(self):
+        for name in ("CAR_PROGRAM", "PROGRAM"):
+            patch = mock.patch.object(live, name, "flash-program/not-there.bin")
             patch.start()
             self.addCleanup(patch.stop)
         super().setUp()
@@ -116,11 +118,23 @@ class TheFile(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != "SAMSON_OWN_PROGRAM"} | env
         return subprocess.run([sys.executable, "-c", code], cwd=ENGINE, env=env, text=True, stdout=subprocess.PIPE, check=True).stdout.split("\n")
 
-    def test_the_app_uses_it_on_request_and_only_then(self):
+    def test_the_engine_starts_with_it_on_request_and_only_then(self):
         name, digest, problem, _ = self.ask_live(SAMSON_OWN_PROGRAM="1")
         self.assertEqual((name, digest, problem), ("flash-program/samson_flash.bin", hashlib.sha256(self.program).hexdigest(), "None"))
         for env in ({}, {"SAMSON_OWN_PROGRAM": ""}, {"SAMSON_OWN_PROGRAM": "0"}):
             self.assertEqual(self.ask_live(**env)[0], "flash-program/pcm32u_write_kernel.bin")
+
+    def test_turning_flashing_on_takes_the_one_that_wrote_a_car_if_it_is_there(self):
+        def after(there: str, now: str, yes: bool) -> str:
+            with mock.patch.object(live, "CAR_PROGRAM", there), mock.patch.object(live, "PROGRAM", now):
+                live.allow_own_program(yes)
+                return live.PROGRAM
+        gone, there = "flash-program/not-there.bin", live.LOADER        # any file that every copy has
+        self.assertEqual(after(gone, gone, True), live.OWN_PROGRAM)
+        self.assertEqual(after(gone, live.OWN_PROGRAM, False), gone)
+        self.assertEqual(after(there, there, True), there)
+        self.assertEqual(after(there, live.OWN_PROGRAM, True), live.OWN_PROGRAM, "SAMSON_OWN_PROGRAM=1 asked for it, so it stays")
+        self.assertEqual(after(there, live.OWN_PROGRAM, False), there)
 
 
 @unittest.skipUnless(READY, "needs pyusb, pyserial and unicorn")

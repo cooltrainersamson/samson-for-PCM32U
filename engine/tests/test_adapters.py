@@ -17,7 +17,7 @@ from unittest import mock
 
 from pcm_tuner import bridge, image, layouts, live
 from tests import made_up_ecu
-from tests.test_flash_program import OwnProgram
+from tests.test_flash_program import FlashingIsOff, OwnProgram
 
 CAN = all(importlib.util.find_spec(m) for m in ("usb", "serial", "unicorn"))
 if CAN:
@@ -327,7 +327,7 @@ class Commands(AdapterCase):
                 bridge.EM.run.append(event | {"ts": 0})
         self.addCleanup(setattr, bridge.EM, "emit", bridge.EM.emit)
         bridge.EM.emit = emit
-        for name, value in (("SESSION", None), ("PORT", None), ("CHOSEN", None), ("UNFINISHED", False)):
+        for name, value in (("SESSION", None), ("PORT", None), ("CHOSEN", None), ("TESTED", None), ("UNFINISHED", False)):
             self.addCleanup(setattr, bridge, name, value)
 
     def do(self, cmd: str, **args):
@@ -362,7 +362,7 @@ class AnElm327(Commands):
 
     def setUp(self):
         super().setUp()
-        for name, value in (("PROGRAM", "flash-program/only-at-high-speed.bin"), ("PROVEN", {live.LOADER: live.PROVEN[live.LOADER]})):
+        for name, value in (("PROGRAM", "flash-program/only-at-high-speed.bin"), ("flash_program_problem", lambda: None)):
             patch = mock.patch.object(live, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -917,8 +917,36 @@ class TheX3(Commands):
             self.assertEqual(self.do("probe-cable")[0]["cable_capability"]["cable"], "ELM327 v1.5")
 
 
+class TurningFlashingOn(FlashingIsOff, Commands):
+    """What that changes depends on the cable."""
+
+    def test_what_each_cable_can_do(self):
+        off, slow, short = ("reading a whole ECU and writing to one are turned off", True), "Samson does not flash over the {}", "the {} can't read a whole ECU"
+        for kind, name, before, after in (
+                (None, "TOPDON X3", (off, off), (None, None)),
+                ("obdlink", "OBDLink EX", (off, (slow, False)), (None, (slow, False))),
+                ("elm327", "ELM327 v1.5", ((short, False), (slow, False)), ((short, False), (slow, False)))):
+            ecu = self.plug(kind)
+            tested = self.do("probe-cable")[0]["cable_capability"]
+            turned_on = self.do("allow-flashing", on=True)[0]["cable_capability"]
+            turned_off = self.do("allow-flashing", on=False)[0]["cable_capability"]
+            for got, want in ((tested, before), (turned_on, after), (turned_off, before)):
+                with self.subTest(name):
+                    self.assertEqual(got["cable"], name)
+                    self.assertEqual([p and (p["message"], p["turn_on"]) for p in (got["cant_read"], got["cant_write"])],
+                                     [w and (w[0].format(name), w[1]) for w in want])
+            self.assertFalse(any(m[3] in (0x34, 0x36) for m in ecu.log), "nothing is loaded for it")
+
+    def test_an_obdlink_still_never_flashes(self):
+        ecu = self.plug("obdlink")
+        self.do("allow-flashing", on=True)
+        for command, args in self.everything_that_writes():
+            self.assertIsNotNone(self.do(command, **args)[1], command)
+        self.assertUntouched(ecu)
+
+
 class AWriteThatWasCutOff(OwnProgram, Commands):
-    """And then somebody opens Samson again without switching the flash program on. The ECU still runs it, and that is all it
+    """And then somebody opens Samson again and flashing is off. The ECU still runs the flash program, and that is all it
     takes to finish. Nobody may be told then that this copy of Samson can't write."""
 
     def setUp(self):
@@ -930,11 +958,11 @@ class AWriteThatWasCutOff(OwnProgram, Commands):
         self.ecu.fail_programs_at = None
         bridge.SESSION.close()
         bridge.SESSION, bridge.UNFINISHED = None, True      # which is how the app starts the engine then
-        gone = "flash-program/not-there.bin"
-        for patch in (mock.patch.object(live, "PROGRAM", gone), mock.patch.object(live, "PROVEN", {gone: ""})):
+        for name in ("CAR_PROGRAM", "PROGRAM"):
+            patch = mock.patch.object(live, name, "flash-program/not-there.bin")
             patch.start()
             self.addCleanup(patch.stop)
-        self.assertIsNotNone(self.do("ping")[0]["engine"]["flash_program_problem"])
+        self.assertTrue(self.do("ping")[0]["engine"]["flash_program_problem"]["turn_on"])
         self.ecu.log.clear()
 
     def assertFinished(self, got, calibration: bytes):
@@ -975,7 +1003,7 @@ class AWriteThatWasCutOff(OwnProgram, Commands):
     def test_a_new_write_still_needs_the_program(self):
         self.do("recover")
         for command, args in (("dump", {"path": os.path.join(self.dir, "x.bin")}), ("flash-stage", {"path": self.dump, "edits": [EDIT]})):
-            self.assertEqual(self.do(command, **args)[1]["message"], "reading a whole ECU and writing to one are switched off")
+            self.assertEqual(self.do(command, **args)[1]["message"], "reading a whole ECU and writing to one are turned off")
 
 
 if __name__ == "__main__":

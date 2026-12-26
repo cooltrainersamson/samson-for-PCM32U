@@ -1,7 +1,7 @@
 // Which cable is there, whether the ECU answers over it, and what Samson can do with it.
 import type { JSX } from "react";
 import type { Reason, SerialPort } from "@shared/ipc/events";
-import { Battery, Explained, Facts, LiveLayout, LiveSteps, Problems, ui } from "../components/live";
+import { Battery, Facts, LiveLayout, LiveSteps, Obstacle, Problems, ui } from "../components/live";
 import { C, FONT_MONO } from "../tokens";
 import type { Run } from "../useRun";
 
@@ -56,7 +56,7 @@ export function ConnectTab({ run, onContinue }: { run: Run; onContinue: () => vo
             </p>
           )}
           {reasons.map((reason) => (
-            <div key={reason.message} style={{ marginTop: 12 }}><Explained {...reason} /></div>
+            <div key={reason.message} style={{ marginTop: 12 }}><Obstacle reason={reason} busy={active} /></div>
           ))}
         </div>
       )}

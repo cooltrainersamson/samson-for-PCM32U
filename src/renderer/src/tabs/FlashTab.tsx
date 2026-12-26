@@ -21,6 +21,7 @@ export function FlashTab({ run, tune, prepared, onPrepare, onCodes }: {
 }): JSX.Element {
   const { active, command, results } = run.state;
   const { session, staged, flashed } = results;
+  const onTrial = results.engine?.own_program ?? false;
   const { dump, edits } = tune;
 
   const prepare = async (image?: string): Promise<void> => {
@@ -83,6 +84,7 @@ export function FlashTab({ run, tune, prepared, onPrepare, onCodes }: {
         staged={staged}
         outdated={staged.restoring === null && prepared !== edits}
         what={staged.restoring ? `Put back ${staged.restoring}` : dump ? describeEdits(dump, prepared ?? edits) : "Your tune"}
+        onTrial={onTrial}
         problems={<Problems state={run.state} />}
         onWrite={() => void run.runCommand({ cmd: "flash-commit", args: { crc: staged.crc } })}
         onCancel={() => void run.runCommand({ cmd: "disconnect" })}
@@ -132,7 +134,16 @@ export function FlashTab({ run, tune, prepared, onPrepare, onCodes }: {
           copies the new one to a spare part of its flash, where the ECU checks it. The calibration it runs on stays as
           it is until you confirm the second step.
         </p>
-        <CantReachEcu what="cant_write" results={results} />
+        <CantReachEcu what="cant_write" state={run.state} />
+        {onTrial && (
+          <div role="note" style={{ ...ui.card, borderColor: C.orangeLight, display: "flex", alignItems: "center", gap: 16 }}>
+            <div style={{ flex: 1, fontSize: 13, lineHeight: 1.6, color: C.textMed }}>
+              <strong style={{ color: C.orangeLight }}>Flashing is on.</strong> It uses Samson’s own flash program, which no
+              real ECU has run yet. Try it on a spare one first.
+            </div>
+            <button style={ui.secondary} disabled={active} onClick={() => void window.samson.allowFlashing(false)}>Turn off</button>
+          </div>
+        )}
         {command === "flash-stage" && <Problems state={run.state} />}
         {!dump && (
           <div style={ui.card}>
@@ -172,10 +183,12 @@ export function FlashTab({ run, tune, prepared, onPrepare, onCodes }: {
   return <LiveLayout run={run}>{view}</LiveLayout>;
 }
 
-function Review({ staged, outdated, what, problems, onWrite, onCancel }: {
+function Review({ staged, outdated, what, onTrial, problems, onWrite, onCancel }: {
   staged: Staged;
   outdated: boolean;
   what: string;
+  /** With a flash program that has not written to a real ECU yet. */
+  onTrial: boolean;
   problems: ReactNode;
   onWrite: () => void;
   onCancel: () => void;
@@ -195,6 +208,12 @@ function Review({ staged, outdated, what, problems, onWrite, onCancel }: {
         The new calibration is in the spare part of the ECU’s flash and the ECU has verified it. Writing it takes a few
         seconds. If the ECU loses power during those seconds, it needs a bench programmer.
       </p>
+      {onTrial && (
+        <p style={{ ...ui.lead, color: C.orangeLight }}>
+          Samson’s own flash program has not written to a real ECU yet. Go on only if you could bring this one back with a
+          bench programmer.
+        </p>
+      )}
       <div style={ui.card}>
         <Facts
           rows={[

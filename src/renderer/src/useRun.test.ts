@@ -26,6 +26,18 @@ describe("run state", () => {
     expect(reasonAgainst("cant_write", {})).toBeNull();
   });
 
+  it("does not go by an old test of the cable once flashing was turned on", () => {
+    const off = { message: "off", turn_on: true };
+    const cable = { tier: "VPW_4X", battery: 12.6, cable: "TOPDON X3", cant_read: off, cant_write: off };
+    const tested = run(result("engine", { flash_program_problem: off, own_program: false }), start("probe-cable"), result("cable_capability", cable));
+    expect(reasonAgainst("cant_write", tested.results)?.turn_on).toBe(true);
+    const on = reducer(tested, result("engine", { flash_program_problem: null, own_program: true }));
+    expect([reasonAgainst("cant_read", on.results), reasonAgainst("cant_write", on.results)]).toEqual([null, null]);
+    // The engine says at once what that cable can do now, and an adapter still can't flash.
+    const slow = reducer(on, result("cable_capability", { ...cable, cant_read: null, cant_write: { message: "too slow" } }));
+    expect([reasonAgainst("cant_read", slow.results), reasonAgainst("cant_write", slow.results)?.message]).toEqual([null, "too slow"]);
+  });
+
   it("ends when the engine says so, not when a report arrives", () => {
     const running = run(start("identify"), {
       kind: "event",

@@ -34,24 +34,30 @@ let writing = false; // the final copy is under way
 let awake: number | null = null;
 
 /**
- * A write that was cut off outlives this app: the ECU waits for the rest of its calibration as long as it has power.
- * This file remembers it through a crash or a restart, until the engine has seen a whole calibration.
+ * What has to outlive this app is a small file each:
+ *
+ *   unfinished-write  A write was cut off, and the ECU waits for the rest of its calibration as long as it has power. Until
+ *                     the engine has seen a whole one.
+ *   flashing-on       Samson may use its own flash program. Until somebody turns that off.
  */
-const unfinishedMark = (): string =>
-  join(app.getPath("userData"), process.env["PCM_TUNER_ENGINE"] ? "unfinished-write-simulated" : "unfinished-write");
-function remember(unfinished: boolean): void {
+type Mark = "unfinished-write" | "flashing-on";
+const markFile = (mark: Mark): string =>
+  join(app.getPath("userData"), process.env["PCM_TUNER_ENGINE"] ? `${mark}-simulated` : mark);
+const isMarked = (mark: Mark): boolean => existsSync(markFile(mark));
+function remember(mark: Mark, on: boolean): void {
   try {
-    if (unfinished) writeFileSync(unfinishedMark(), `${new Date().toISOString()}\n`);
-    else rmSync(unfinishedMark(), { force: true });
+    if (on) writeFileSync(markFile(mark), `${new Date().toISOString()}\n`);
+    else rmSync(markFile(mark), { force: true });
   } catch {
-    // The warning on the screen does not depend on it.
+    // Until Samson is closed it does not depend on it.
   }
 }
+const allowFlashing = (on: boolean): Command => ({ id: "allow-flashing", cmd: "allow-flashing", args: { on } });
 
 /** The computer must not go to sleep while the ECU depends on it. */
 function setEcu(next: SessionState): void {
   ecu = next;
-  remember(next.unfinished);
+  remember("unfinished-write", next.unfinished);
   const inUse = next.busy || next.unfinished;
   if (inUse && awake === null) awake = powerSaveBlocker.start("prevent-app-suspension");
   if (!inUse && awake !== null) {
@@ -93,7 +99,7 @@ class PythonBridge {
   private forward(ev: RunEvent): void {
     if (ev.type === "phase" && ev.phase === "commit") {
       writing = ev.status === "running";
-      if (writing) remember(true); // from here on it may be cut off without a word
+      if (writing) remember("unfinished-write", true); // from here on it may be cut off without a word
     }
     if (ev.type === "result" && ev.key === "session") setEcu(ev.value as SessionState);
     mainWindow?.webContents.send("samson:event", ev);
@@ -190,6 +196,7 @@ class PythonBridge {
       this.failPending();
     });
     this.child = child;
+    if (isMarked("flashing-on")) this.send(allowFlashing(true)); // it knows nothing of what an earlier one was told
     return child;
   }
 
@@ -310,6 +317,11 @@ function registerIpc(): void {
   // asynchronously via "samson:event"; a terminal "ack" correlates completion.
   ipcMain.handle("samson:sendCommand", (_evt, cmd: Command): void => {
     bridge.send(cmd);
+  });
+
+  ipcMain.handle("samson:allowFlashing", (_evt, on: boolean): void => {
+    remember("flashing-on", on);
+    bridge.send(allowFlashing(on));
   });
 
   ipcMain.handle("samson:cancelRun", (): void => {
@@ -498,7 +510,7 @@ function configureAutoUpdater(): void {
 }
 
 app.whenReady().then(() => {
-  if (existsSync(unfinishedMark())) setEcu({ ...AT_REST, unfinished: true });
+  if (isMarked("unfinished-write")) setEcu({ ...AT_REST, unfinished: true });
   registerIpc();
   createWindow();
   if (app.isPackaged) bridge.warmUp();

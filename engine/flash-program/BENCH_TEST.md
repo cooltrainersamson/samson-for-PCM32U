@@ -5,9 +5,9 @@ unused sector. Steps 5 to 7 are the ones that can leave the ECU dead.** If a ste
 disconnect the power for a minute, but in steps 5 to 7 only after **Finish the write** did not help.
 
 **You need** an ECU you can afford to lose, a bench programmer with a good read of its chip (the way back), a supply of
-12 to 14 volts that nothing else hangs on, and the X3. Keep the computer on its charger. Start with
-`SAMSON_OWN_PROGRAM=1 npm run dev`, or [an installed copy](README.md#samsons-own). The first lines of each report have to
-say that Samson uses its own flash program.
+12 to 14 volts that nothing else hangs on, and the X3. Keep the computer on its charger. Open Samson and click **Turn on
+flashing…** in Read. If there is no such button, your copy has the other flash program too: then start it from source, with
+`SAMSON_OWN_PROGRAM=1 npm run dev`. The first lines of each report have to say that Samson uses its own flash program.
 
 | | Do this | It is good if | This tests |
 |---|---|---|---|
@@ -37,4 +37,4 @@ requests until the end. If the size there goes down to `01 00` or less, the adap
 
 If step 1 gets no answer at all, nothing is lost: the program did not start or can't send, and the flash is as it was.
 
-It has proven itself after steps 1 to 7 on the bench and one flash in a car. Then Samson can use it by itself.
+It has proven itself after steps 1 to 7 on the bench and one flash in a car. Then Samson can do without the button.

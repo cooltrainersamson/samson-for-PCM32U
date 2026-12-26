@@ -126,6 +126,7 @@ export interface Command {
   readonly id?: number | string;
   readonly cmd:
     | "ping"
+    | "allow-flashing"
     | "probe-cable"
     | "identify"
     | "dump"
@@ -147,12 +148,16 @@ export interface Reason {
   readonly message: string;
   readonly why?: string | null;
   readonly fix?: string | null;
+  /** Turning flashing on is all it takes. */
+  readonly turn_on?: boolean;
 }
 
-/** Result "engine", the answer to "ping". */
+/** Result "engine", the answer to "ping" and "allow-flashing". */
 export interface EngineInfo {
   /** Why this copy of Samson can only identify an ECU and read its calibration, or null if it can do everything. */
   readonly flash_program_problem: Reason | null;
+  /** Somebody turned flashing on: Samson uses its own flash program, which no real ECU has run yet. */
+  readonly own_program: boolean;
 }
 
 /** Result "cable_capability": what the cable that was tested last can do. */

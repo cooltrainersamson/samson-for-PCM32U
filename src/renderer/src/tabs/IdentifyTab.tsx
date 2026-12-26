@@ -28,8 +28,9 @@ export function IdentifyTab({ run, onOpen, canOpenBackup }: {
   const { ecu, dump_saved: dump, backup_saved: backup } = results;
   const unable = reasonAgainst("cant_read", results) !== null;
   const slow = !unable && results.cable_capability?.tier === "VPW_1X";
-  // The way that needs no flash program does not need the ECU's key either.
-  const offerCalibration = unable || run.state.phases.unlock.status === "error" || command === "read-calibration";
+  // This way needs neither the ECU's key nor a flash program, so it is also there when one of those did not work.
+  const { unlock, init } = run.state.phases;
+  const offerCalibration = unable || unlock.status === "error" || init.status === "error" || command === "read-calibration";
 
   const read = async (what: Read): Promise<void> => {
     if (what === "identify") return void (await run.runCommand({ cmd: what }));
@@ -73,7 +74,7 @@ export function IdentifyTab({ run, onOpen, canOpenBackup }: {
         </>
       ) : (
         <>
-          <CantReachEcu what="cant_read" results={results} />
+          <CantReachEcu what="cant_read" state={run.state} />
           {mine && <Problems state={run.state} />}
           {dump && (
             <Saved file={dump.file} ok={dump.checksum_ok} action={<button style={ui.primary} onClick={() => onOpen(dump.path)}>Open it in Tune</button>}>

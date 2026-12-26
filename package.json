@@ -1,6 +1,6 @@
 {
   "name": "samson-for-pcm32u",
-  "version": "0.1.0-alpha.6",
+  "version": "0.1.0-alpha.7",
   "description": "Open-source tuning tool for the Delphi PCM32U ECU in Isuzu and GM vehicles",
   "license": "MIT",
   "author": "cooltrainersamson",

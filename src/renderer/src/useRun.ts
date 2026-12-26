@@ -175,7 +175,15 @@ export function reducer(state: RunState, action: Action): RunState {
             errors: [...state.errors, { message: ev.message, why: ev.why, fix: ev.fix }],
           };
         case "result":
-          return { ...state, results: { ...state.results, [ev.key]: ev.value } };
+          return {
+            ...state,
+            results: {
+              ...state.results,
+              // What can be done over a cable depends on this too. The engine says that anew, if it knows the cable.
+              ...(ev.key === "engine" ? { cable_capability: undefined } : {}),
+              [ev.key]: ev.value,
+            },
+          };
         case "done":
           return {
             ...state,
